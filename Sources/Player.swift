@@ -103,6 +103,7 @@ final class MusicPlayer: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 if time.seconds.isFinite { self.elapsed = max(0, time.seconds) }
+                if self.playing && Int(self.elapsed) % 15 == 0 { self.saveQueue() }
                 if let failure = self.player.currentItem?.error, self.error.isEmpty {
                     self.error = "音频播放失败，请检查服务器转码或网络"; self.playing = false
                     _ = failure
@@ -147,11 +148,12 @@ final class MusicPlayer: ObservableObject {
         try AVAudioSession.sharedInstance().setActive(true)
         queue = tracks; index = selected; elapsed = 0; error = ""; localURL = local
         player.replaceCurrentItem(with: AVPlayerItem(url: url))
-        player.play(); playing = true; updateNowPlaying()
+        player.play(); playing = true; updateNowPlaying(); saveQueue()
     }
     func insert(_ tracks: [Track], next: Bool) async throws {
         if current == nil { try await play(tracks); return }
         queue.insert(contentsOf: tracks, at: next ? min(index + 1, queue.count) : queue.count)
+        saveQueue()
     }
     func next() async {
         guard !queue.isEmpty else { return }
@@ -164,14 +166,43 @@ final class MusicPlayer: ObservableObject {
         do { try await play(queue, at: max(0, index - 1)) } catch { self.error = error.localizedDescription }
     }
     func resume() { guard current != nil else { return }; try? AVAudioSession.sharedInstance().setActive(true); player.play(); playing = true; updateNowPlaying() }
-    func pause() { player.pause(); playing = false; updateNowPlaying() }
+    func pause() { player.pause(); playing = false; updateNowPlaying(); saveQueue() }
     func stop() { token = UUID(); pause(); player.replaceCurrentItem(with: nil); localURL = nil; queue = []; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
     func toggle() { playing ? pause() : resume() }
     func seek(_ seconds: Double) { player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 600)); elapsed = max(0, seconds); updateNowPlaying() }
+    private var historyKey: String {
+        let bytes = Data(Credentials.load().identity.utf8)
+        return "queue." + SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+    private struct History: Codable { var tracks: [Track]; var index: Int; var elapsed: Double }
+    private func saveQueue() {
+        guard !queue.isEmpty, !IntegrationFixtureGuard.active else { return }
+        if let data = try? JSONEncoder().encode(History(tracks: queue, index: index, elapsed: elapsed)) { UserDefaults.standard.set(data, forKey: historyKey) }
+    }
+    func restoreOrPlay() async throws {
+        if current != nil { resume(); return }
+        if let data = UserDefaults.standard.data(forKey: historyKey), let saved = try? JSONDecoder().decode(History.self, from: data), saved.tracks.indices.contains(saved.index) {
+            try await play(saved.tracks, at: saved.index)
+            if current?.kind != "radio" { seek(saved.elapsed) }
+            return
+        }
+        let favorites = try await Library().favorites()
+        try await play(favorites.isEmpty ? Library().random() : favorites)
+    }
     private func updateNowPlaying() {
         guard let track = current else { return }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = [MPMediaItemPropertyTitle: track.title, MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyAlbumTitle: track.album, MPMediaItemPropertyPlaybackDuration: track.duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed, MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0]
+    }
+}
+
+enum IntegrationFixtureGuard {
+    static var active: Bool {
+        #if DEBUG
+        return IntegrationFixture.enabled
+        #else
+        return false
+        #endif
     }
 }

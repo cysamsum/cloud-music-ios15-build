@@ -18,6 +18,7 @@ enum IntegrationFixture {
         case "getStarred2": return ["starred2": ["song": [song]]]
         case "getPlaylists": return ["playlists": ["playlist": [["id": "fixture-list", "name": "测试列表"]]]]
         case "getPlaylist": return ["playlist": ["entry": [song]]]
+        case "getInternetRadioStations": return ["internetRadioStations": ["internetRadioStation": [["id": "fixture-radio", "name": "香港電台", "streamUrl": "https://radio.example.invalid/live"]]]]
         default: throw MusicError("整合测试没有实现此服务器方法")
         }
     }

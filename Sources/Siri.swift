@@ -25,8 +25,9 @@ struct SongEntity: IndexedEntity {
     var duration: TimeInterval
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(title)", subtitle: "\(artistName)") }
     init(_ track: Track) {
-        id = track.id; title = track.title; artistName = track.artist; albumTitle = track.album; duration = track.duration
+        id = track.id; duration = track.duration
         composerName = nil; internationalStandardRecordingCode = nil; album = nil; artists = []; composers = []
+        title = track.title; artistName = track.artist; albumTitle = track.album
     }
 }
 
@@ -48,7 +49,7 @@ struct ArtistEntity {
     var albums: [AlbumEntity]
     var songs: [SongEntity]
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
-    init(id: String, name: String) { self.id = id; self.name = name; albums = []; songs = [] }
+    init(id: String, name: String) { self.id = id; albums = []; songs = []; self.name = name }
 }
 struct ArtistQuery: EntityQuery {
     func entities(for identifiers: [String]) async throws -> [ArtistEntity] {
@@ -72,8 +73,9 @@ struct AlbumEntity {
     var universalProductCode: String?
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(title)", subtitle: "\(artistName)") }
     init(id: String, title: String, artistName: String, songs: [SongEntity]) {
-        self.id = id; self.title = title; self.artistName = artistName; self.songs = songs
+        self.id = id; self.songs = songs
         artists = []; universalProductCode = nil
+        self.title = title; self.artistName = artistName
     }
 }
 struct AlbumQuery: EntityQuery {
@@ -101,7 +103,7 @@ struct PlaylistEntity {
     var curatedForMe: Bool?
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(title)") }
     init(id: String, title: String) {
-        self.id = id; self.title = title; owner = nil; trackCount = 0; totalDuration = 0; createdByMe = nil; curatedForMe = nil
+        self.id = id; owner = nil; trackCount = 0; totalDuration = 0; createdByMe = nil; curatedForMe = nil; self.title = title
     }
 }
 struct PlaylistQuery: EntityStringQuery {
@@ -118,6 +120,7 @@ struct PlaylistQuery: EntityStringQuery {
 enum AudioEntity {
     case song(SongEntity)
     case playlist(PlaylistEntity)
+    case liveRadioStation(RadioEntity)
 
     struct AudioIntentValueQuery: IntentValueQuery {
         func values(for input: AudioSearch) async throws -> [AudioEntity] {
@@ -125,7 +128,8 @@ enum AudioEntity {
             case .searchQuery(let query):
                 let songs = try await SongQuery().entities(matching: query)
                 let lists = try await PlaylistQuery().entities(matching: query)
-                return songs.map(AudioEntity.song) + lists.map(AudioEntity.playlist)
+                let stations = try await RadioQuery().entities(matching: query)
+                return songs.map(AudioEntity.song) + lists.map(AudioEntity.playlist) + stations.map(AudioEntity.liveRadioStation)
             case .unspecified:
                 let starred = try await Library().favorites()
                 let tracks = starred.isEmpty ? try await Library().random() : starred
@@ -172,6 +176,7 @@ struct PlayAudioIntent: AudioPlaybackIntent {
         switch audioEntity {
         case .song(let song): tracks = [try await Library().song(song.id)]
         case .playlist(let list): tracks = try await Library().playlist(list.id)
+        case .liveRadioStation(let station): tracks = try await RadioQuery().tracks(for: station.id)
         }
         guard !tracks.isEmpty else { throw MusicError("没有找到可以播放的音频") }
         let player = MusicPlayer.shared
@@ -220,5 +225,63 @@ struct ControlPlaybackIntent: AppIntent {
 struct CloudMusicShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: SearchMusicIntent(), phrases: ["在\(.applicationName)搜索音乐"], shortTitle: "搜索音乐", systemImageName: "magnifyingglass")
+        AppShortcut(intent: ResumeMusicIntent(), phrases: ["用\(.applicationName)播放音乐", "继续播放\(.applicationName)"], shortTitle: "继续播放音乐", systemImageName: "play.circle")
+        AppShortcut(intent: PlayRadioIntent(), phrases: ["用\(.applicationName)播放电台"], shortTitle: "播放电台", systemImageName: "radio")
+        AppShortcut(intent: PauseMusicIntent(), phrases: ["暂停\(.applicationName)"], shortTitle: "暂停播放", systemImageName: "pause.circle")
+        AppShortcut(intent: NextMusicIntent(), phrases: ["\(.applicationName)下一首"], shortTitle: "下一首", systemImageName: "forward.end")
+        AppShortcut(intent: PreviousMusicIntent(), phrases: ["\(.applicationName)上一首"], shortTitle: "上一首", systemImageName: "backward.end")
     }
+}
+
+@AppEntity(schema: .audio.liveRadioStation)
+struct RadioEntity {
+    static let defaultQuery = RadioQuery()
+    let id: String
+    var title: String
+    var providerName: String?
+    var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(title)") }
+    init(id: String, title: String) { self.id = id; providerName = "音乐服务器"; self.title = title }
+}
+struct RadioQuery: EntityStringQuery {
+    func suggestedEntities() async throws -> [RadioEntity] { try await Library().items("radio").map { RadioEntity(id: $0.id, title: $0.title) } }
+    func entities(for identifiers: [String]) async throws -> [RadioEntity] { try await suggestedEntities().filter { identifiers.contains($0.id) } }
+    func entities(matching string: String) async throws -> [RadioEntity] {
+        let q = MusicText.normal(string)
+        guard !q.isEmpty else { return [] }
+        return try await suggestedEntities().filter { MusicText.normal($0.title).contains(q) || q.contains(MusicText.normal($0.title)) }
+    }
+    func tracks(for id: String) async throws -> [Track] { try await Library().children(LibraryItem(id: id, title: "电台", kind: "radio")).1 }
+}
+
+#if SIRI_AI_PREVIEW
+@AppIntent(.tool)
+#endif
+struct ResumeMusicIntent: AudioPlaybackIntent {
+    static let title: LocalizedStringResource = "继续播放音乐"
+    static let description = IntentDescription("无需参数即可恢复云音乐 AI 的上次播放队列；没有历史队列时播放收藏或随机歌曲，适合耳机连接自动化。")
+    @MainActor func perform() async throws -> some IntentResult { try await MusicPlayer.shared.restoreOrPlay(); return .result() }
+}
+
+#if SIRI_AI_PREVIEW
+@AppIntent(.tool)
+#endif
+struct PlayRadioIntent: AudioPlaybackIntent {
+    static let title: LocalizedStringResource = "播放电台"
+    static let description = IntentDescription("播放云音乐 AI 服务器上的指定网络电台。可在快捷指令中预先选好电台。")
+    @Parameter(title: "电台", description: "在音乐服务器中配置的网络电台") var station: RadioEntity
+    @MainActor func perform() async throws -> some IntentResult {
+        try await MusicPlayer.shared.play(RadioQuery().tracks(for: station.id)); return .result()
+    }
+}
+struct PauseMusicIntent: AppIntent {
+    static let title: LocalizedStringResource = "暂停播放"
+    @MainActor func perform() async throws -> some IntentResult { MusicPlayer.shared.pause(); return .result() }
+}
+struct NextMusicIntent: AppIntent {
+    static let title: LocalizedStringResource = "下一首"
+    @MainActor func perform() async throws -> some IntentResult { await MusicPlayer.shared.next(); return .result() }
+}
+struct PreviousMusicIntent: AppIntent {
+    static let title: LocalizedStringResource = "上一首"
+    @MainActor func perform() async throws -> some IntentResult { await MusicPlayer.shared.previous(); return .result() }
 }

@@ -26,4 +26,13 @@ final class IntentTests: XCTestCase {
         let lists = try await definitions.entities["PlaylistEntity"].entities(matching: "测试列表")
         XCTAssertEqual(lists.count, 1)
     }
+    func testRadioEntityLookup() async throws {
+        let stations = try await definitions.entities["RadioEntity"].entities(matching: "香港电台")
+        XCTAssertEqual(stations.count, 1)
+        let title: String = try stations[0].title; XCTAssertEqual(title, "香港電台")
+    }
+    func testHeadphoneActionHasNoRequiredParameterAndPauses() async throws {
+        _ = try await definitions.intents["ResumeMusicIntent"].makeIntent().run()
+        _ = try await definitions.intents["PauseMusicIntent"].makeIntent().run()
+    }
 }
