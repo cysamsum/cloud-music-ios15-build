@@ -4,7 +4,7 @@ import AVKit
 @main
 struct CloudMusicApp: App {
     init() {
-        UserDefaults.standard.register(defaults: ["cacheMB": 512,"autoAlbumCover":true])
+        UserDefaults.standard.register(defaults: ["cacheMB": 512,"autoAlbumCover":true,"streamBitRate":320])
         CloudMusicShortcuts.updateAppShortcutParameters()
     }
     var body: some Scene { WindowGroup { RootView() } }
@@ -293,6 +293,7 @@ struct SettingsView: View {
     @State private var usage: Int64 = 0
     @AppStorage("cacheMB") private var cacheMB = 512
     @AppStorage("autoAlbumCover") private var autoCover=true
+    @AppStorage("streamBitRate") private var streamBitRate=320
     var body: some View {
         Form {
             Section("音乐服务器") {
@@ -311,6 +312,14 @@ struct SettingsView: View {
                     }
                 }.disabled(busy)
                 if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
+            }
+            Section("服务器转码 · MP3") {
+                Picker("最高码率",selection:$streamBitRate) {
+                    ForEach([64,96,128,192,256,320],id:\.self) { value in Text("\(value) kbps").tag(value) }
+                }
+                Text("歌曲和播客统一请求服务器转为 MP3，FLAC、APE 等无需在 iPhone 上直接解码。转码器由 Subsonic 服务器提供。直播电台使用服务器保存的直播地址。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Text("码率影响新播放或下载的音频；已下载的缓存保留原码率。").font(.caption).foregroundStyle(.secondary)
             }
             Section("本地音频缓存") {
                 Picker("大小上限", selection: $cacheMB) {

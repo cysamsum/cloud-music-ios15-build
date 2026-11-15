@@ -207,13 +207,17 @@ struct Library {
                     children.filter { $0["isDir"] as? Bool != true && $0["isVideo"] as? Bool != true }.map { Track($0) })
         }
     }
-    func stream(_ track: Track) throws -> URL {
+    func stream(_ track: Track,bitRate:Int?=nil) throws -> URL {
         #if DEBUG
         if IntegrationFixture.enabled { return try IntegrationFixture.audio() }
         #endif
         if let value = track.directURL, let url = URL(string: value), ["http", "https"].contains(url.scheme ?? "") { return url }
         guard !track.streamID.isEmpty else { throw MusicError("音频尚未在服务器准备完成") }
-        return try server.url("stream", ["id": track.streamID, "format": "mp3", "maxBitRate": "320"])
+        let requested=bitRate ?? UserDefaults.standard.integer(forKey:"streamBitRate")
+        let rate=[64,96,128,192,256,320].contains(requested) ? requested:320
+        // Lossless source formats are decoded/transcoded on the Subsonic server.
+        // Track inspection and offline downloads use this same MP3 stream URL.
+        return try server.url("stream", ["id": track.streamID, "format": "mp3", "maxBitRate":String(rate)])
     }
 }
 

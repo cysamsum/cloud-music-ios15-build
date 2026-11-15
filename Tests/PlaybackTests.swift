@@ -15,6 +15,17 @@ final class PlaybackTests:XCTestCase {
         XCTAssertEqual(query.title,"Always Be My Baby"); XCTAssertEqual(query.artist,"Mariah Carey")
         XCTAssertEqual(track.title,"01. Mariah Carey-Always Be My Baby.mp3")
     }
+    func testLosslessSourcesRequestServerMP3TranscodingAndChosenBitrate() throws {
+        let library=Library(server:Server(address:"https://example.org/music",username:"u",password:"not-sent"))
+        for title in ["原始音乐.flac","原始音乐.ape"] {
+            let url=try library.stream(Track(["id":"lossless-42","title":title]),bitRate:192)
+            let params=try XCTUnwrap(URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems)
+            XCTAssertEqual(params.first { $0.name=="format" }?.value,"mp3")
+            XCTAssertEqual(params.first { $0.name=="maxBitRate" }?.value,"192")
+            XCTAssertEqual(params.first { $0.name=="id" }?.value,"lossless-42")
+            XCTAssertEqual(url.path,"/music/rest/stream.view")
+        }
+    }
     func testTraditionalAlbumMatchAndArtistAmbiguity() {
         let track=Track(["id":"x","title":"張學友-吻別","artist":"張學友","album":"吻別","duration":245])
         let correct=AlbumCandidate(title:"吻别",artist:"张学友",album:"吻别",albumID:"1",songID:"2",image:"",duration:245)
