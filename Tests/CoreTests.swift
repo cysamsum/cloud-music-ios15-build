@@ -46,4 +46,26 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(packet.count, bytes.count + 22); XCTAssertEqual(packet[0], 2)
         XCTAssertEqual(Data(packet.dropFirst(22).map { $0 ^ packet[1] }), bytes)
     }
+    func testCacheEvictsOldestAndProtectsPlayingFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cache = AudioCache(directory: root, limit: 1500)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let old = root.appendingPathComponent("old.mp3"), playing = root.appendingPathComponent("playing.mp3")
+        try Data(repeating: 1, count: 1000).write(to: old)
+        try Data(repeating: 2, count: 1000).write(to: playing)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: old.path)
+        try await cache.trim(protect: playing)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: playing.path))
+        let usage = await cache.usage(); XCTAssertEqual(usage, 1000)
+    }
+    func testCacheReservationCannotEvictPlayingFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cache = AudioCache(directory: root, limit: 1000)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("playing.mp3")
+        try Data(repeating: 0, count: 800).write(to: file)
+        do { try await cache.trim(reserving: 500, protect: file); XCTFail("Must reject when the protected file fills the budget") }
+        catch { XCTAssertTrue(FileManager.default.fileExists(atPath: file.path)) }
+    }
 }

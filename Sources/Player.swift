@@ -7,11 +7,13 @@ actor AudioCache {
     static let shared = AudioCache()
     let root: URL
     private var writing = Set<String>()
-    init() {
-        root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Audio", isDirectory: true)
+    private let limitOverride: Int64?
+    init(directory: URL? = nil, limit: Int64? = nil) {
+        root = directory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Audio", isDirectory: true)
+        limitOverride = limit
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }
-    var limit: Int64 { Int64(max(0, UserDefaults.standard.integer(forKey: "cacheMB"))) * 1024 * 1024 }
+    var limit: Int64 { limitOverride ?? Int64(max(0, UserDefaults.standard.integer(forKey: "cacheMB"))) * 1024 * 1024 }
     func location(_ track: Track, server: Server) -> URL {
         let key = server.identity + "|" + track.key
         let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()

@@ -17,14 +17,17 @@ struct SongEntity: IndexedEntity {
     var title: String
     var artistName: String
     var albumTitle: String?
-    var composerName: String? = nil
-    var internationalStandardRecordingCode: String? = nil
-    var album: AlbumEntity? = nil
-    var artists: [ArtistEntity] = []
-    var composers: [ArtistEntity] = []
+    var composerName: String?
+    var internationalStandardRecordingCode: String?
+    var album: AlbumEntity?
+    var artists: [ArtistEntity]
+    var composers: [ArtistEntity]
     var duration: TimeInterval
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(title)", subtitle: "\(artistName)") }
-    init(_ track: Track) { id = track.id; title = track.title; artistName = track.artist; albumTitle = track.album; duration = track.duration }
+    init(_ track: Track) {
+        id = track.id; title = track.title; artistName = track.artist; albumTitle = track.album; duration = track.duration
+        composerName = nil; internationalStandardRecordingCode = nil; album = nil; artists = []; composers = []
+    }
 }
 
 struct SongQuery: EntityStringQuery {
@@ -42,9 +45,10 @@ struct ArtistEntity {
     static let defaultQuery = ArtistQuery()
     var id: String
     var name: String
-    var albums: [AlbumEntity] = []
-    var songs: [SongEntity] = []
+    var albums: [AlbumEntity]
+    var songs: [SongEntity]
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
+    init(id: String, name: String) { self.id = id; self.name = name; albums = []; songs = [] }
 }
 struct ArtistQuery: EntityQuery {
     func entities(for identifiers: [String]) async throws -> [ArtistEntity] {
@@ -63,10 +67,14 @@ struct AlbumEntity {
     var id: String
     var title: String
     var artistName: String
-    var artists: [ArtistEntity] = []
-    var songs: [SongEntity] = []
-    var universalProductCode: String? = nil
+    var artists: [ArtistEntity]
+    var songs: [SongEntity]
+    var universalProductCode: String?
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(title)", subtitle: "\(artistName)") }
+    init(id: String, title: String, artistName: String, songs: [SongEntity]) {
+        self.id = id; self.title = title; self.artistName = artistName; self.songs = songs
+        artists = []; universalProductCode = nil
+    }
 }
 struct AlbumQuery: EntityQuery {
     func entities(for identifiers: [String]) async throws -> [AlbumEntity] {
@@ -86,12 +94,15 @@ struct PlaylistEntity {
     static let defaultQuery = PlaylistQuery()
     var id: String
     var title: String
-    var owner: PlaylistOwnerUnion? = nil
-    var trackCount: Int = 0
-    var totalDuration: TimeInterval = 0
-    var createdByMe: Bool? = nil
-    var curatedForMe: Bool? = nil
+    var owner: PlaylistOwnerUnion?
+    var trackCount: Int
+    var totalDuration: TimeInterval
+    var createdByMe: Bool?
+    var curatedForMe: Bool?
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(title)") }
+    init(id: String, title: String) {
+        self.id = id; self.title = title; owner = nil; trackCount = 0; totalDuration = 0; createdByMe = nil; curatedForMe = nil
+    }
 }
 struct PlaylistQuery: EntityStringQuery {
     func suggestedEntities() async throws -> [PlaylistEntity] { try await Library().items("playlists").map { PlaylistEntity(id: $0.id, title: $0.title) } }
