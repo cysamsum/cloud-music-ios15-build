@@ -142,7 +142,7 @@ struct PlaylistQuery: EntityStringQuery {
     func entities(matching string: String) async throws -> [PlaylistEntity] {
         let q = MusicText.normal(string)
         guard !q.isEmpty else { return [] }
-        let lists=try await suggestedEntities().filter { MusicText.normal($0.title).contains(q) }
+        let lists=((try? await suggestedEntities()) ?? []).filter { MusicText.normal($0.title).contains(q) }
         let exact=lists.filter { MusicText.normal($0.title)==q }
         if !exact.isEmpty { return exact }
         let name=AudioRequestText(string).artist

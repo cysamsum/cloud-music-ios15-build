@@ -38,7 +38,7 @@ final class ArtistPlaybackTests:XCTestCase {
     }
     func testArtistListRequestCreatesPlayableVirtualPlaylist() async throws {
         let lib=library()
-        for q in ["張學友的列表","张学友的歌曲列表"] {
+        for q in ["張學友的列表","张学友的歌曲列表","用雲音樂 AI 播放歌手張學友的列表"] {
             let values=try await AudioCatalog.resolve(q,library:lib)
             guard case .playlist(let list)=try XCTUnwrap(values.first) else { return XCTFail("Expected artist playlist for \(q)") }
             XCTAssertEqual(ArtistPlaylist.artistID(list.id),"artist1")

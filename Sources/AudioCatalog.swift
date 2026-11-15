@@ -24,12 +24,12 @@ struct AudioRequestText {
     var prefersPlaylist:Bool { query.range(of:#"(?:列表|歌单|歌單)$"#,options:.regularExpression) != nil }
     init(_ value:String) {
         var q=value.trimmingCharacters(in:.whitespacesAndNewlines)
-        q=q.replacingOccurrences(of:#"^(?:请|請|帮我|幫我)?\s*(?:(?:用|在)云音乐\s*(?:AI)?\s*)?(?:播放|听|聽)\s*"#,with:"",options:[.regularExpression,.caseInsensitive])
+        q=q.replacingOccurrences(of:#"^(?:请|請|帮我|幫我)?\s*(?:(?:用|在)(?:云音乐|雲音樂)\s*(?:AI)?\s*)?(?:播放|听|聽)\s*"#,with:"",options:[.regularExpression,.caseInsensitive])
         query=q
         let pattern=#"(?:的)?(?:所有歌曲|全部歌曲|歌曲列表|播放列表|歌曲|音乐|音樂|列表|歌单|歌單|歌)$"#
         let stripped=q.replacingOccurrences(of:pattern,with:"",options:.regularExpression).trimmingCharacters(in:.whitespacesAndNewlines)
         collection=stripped != q && !stripped.isEmpty
-        artist=collection ? stripped:q
+        artist=(collection ? stripped:q).replacingOccurrences(of:#"^歌手\s*"#,with:"",options:.regularExpression)
     }
 }
 

@@ -135,7 +135,15 @@ final class LyricsBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
         #if DEBUG
         if IntegrationFixture.enabled,let track=MusicPlayer.shared.current {
             let value:[String:Any]=["title":track.title,"artist":track.artist,"album":track.album,"duration":MusicPlayer.shared.duration]
-            let text=IntegrationFixture.scrollPreview ? (0..<32).map { String(format:"[%02d:%02d]同步测试第%d行",$0*2/60,$0*2%60,$0+1) }.joined(separator:"\n") : "[00:00.00]这是一条同步歌词\n[00:00.50]歌词跟随歌曲进度\n[00:01.25]支持导入 LRC 与 JS 接口"
+            let text:String
+            if IntegrationFixture.scrollPreview {
+                var lines:[String]=[]
+                for index in 0..<32 {
+                    let seconds:Int=index*2
+                    lines.append(String(format:"[%02d:%02d]同步测试第%d行",seconds/60,seconds%60,index+1))
+                }
+                text=lines.joined(separator:"\n")
+            } else { text="[00:00.00]这是一条同步歌词\n[00:00.50]歌词跟随歌曲进度\n[00:01.25]支持导入 LRC 与 JS 接口" }
             let fixture:[String:Any]=["text":text,"source":"界面测试样本","offset":0,"savedAt":Date().timeIntervalSince1970*1000]
             webView.evaluateJavaScript("window.AVSubLyrics.restoreCache({[window.LyricsCore.trackKey("+LyricsNetwork.json(value)+")]:"+LyricsNetwork.json(fixture)+"})",completionHandler:nil)
             sendPlugins(); snapshot(); return

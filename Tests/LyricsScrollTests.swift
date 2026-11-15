@@ -23,7 +23,12 @@ final class LyricsScrollTests:XCTestCase {
             try await Task.sleep(for:.milliseconds(100))
         }
         XCTAssertTrue(ready)
-        let text=(0..<30).map { n in String(format:"[%02d:%02d]第%d行同步测试",n*2/60,n*2%60,n) }.joined(separator:"\n")
+        var lines:[String]=[]
+        for index in 0..<30 {
+            let seconds:Int=index*2
+            lines.append(String(format:"[%02d:%02d]第%d行同步测试",seconds/60,seconds%60,index))
+        }
+        let text=lines.joined(separator:"\n")
         let track:[String:Any]=["trackID":"test:stable-song","title":"滚动测试","artist":"歌手","duration":60,"elapsed":0,"playing":true]
         let js=LyricsNetwork.json(track),record=LyricsNetwork.json(["text":text,"source":"本地测试","offset":0] as [String:Any])
         _=try await web.evaluateJavaScript("document.body.classList.add('embedded');window.AVSubLyrics.restoreCache({[LyricsCore.trackKey(\(js))]:\(record)});window.AVSubLyrics.update(\(js))")
