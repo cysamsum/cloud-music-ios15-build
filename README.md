@@ -13,7 +13,11 @@
 测试包含缓存淘汰和播放文件保护，以及原生 JavaScriptCore 内四个插件的注册、
 Promise 结果、UTF-8 和 MD5 桥接。跨进程 App Intents 测试 runner 另已编译通过，
 没有执行真机跨进程测试或 Siri Evaluations。
-尚未签名或真机验证；云端编译不代表 Siri 已在 iPhone 上识别或执行动作。
+默认标识包仍未签名；固定标识兼容包已在本地 SignTools 完成 Development 签名，
+macOS `codesign --verify --deep --strict` 通过，证书与描述文件匹配。
+固定标识重新构建同样通过 13 项核心测试，App Intents 测试 runner 编译通过。
+签名前后五个 App Intents 元数据文件逐字节一致，八个原生动作完整保留。
+尚未真机验证；云端编译和本地签名不代表 Siri 已在 iPhone 上识别或执行动作。
 GitHub Actions 只编译。开发者证书、密码、服务器账号不上传 GitHub；
 生成的 IPA 交给本地 SignTools，以 Development profile 签名后安装。
 
@@ -24,6 +28,8 @@ GitHub Actions 只编译。开发者证书、密码、服务器账号不上传 G
 证书、描述文件和私钥仍只用于本地签名，不上传 GitHub。
 
 编译和验证记录：
+- 固定标识包：https://github.com/gdsamsum/cloud-music-siri-ios/actions/runs/43716106884
+- 固定标识动作测试编译：https://github.com/gdsamsum/cloud-music-siri-ios/actions/runs/43716115008
 - https://github.com/gdsamsum/cloud-music-siri-ios/actions/runs/43709479191
 - https://github.com/gdsamsum/cloud-music-siri-ios/actions/runs/43709305091
 
