@@ -40,6 +40,14 @@ jobs:
           xcodebuild -project CloudMusicAI.xcodeproj -scheme CloudMusicAI -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/Device CODE_SIGNING_ALLOWED=NO CLOUD_MUSIC_BUNDLE_ID="$CLOUD_MUSIC_BUNDLE_ID" SWIFT_ACTIVE_COMPILATION_CONDITIONS="$SIRI_FLAGS" build 2>&1 | tee build-device.log
       - name: Package unsigned IPA and audit App Intents metadata
         run: python3 Scripts/package.py
+      - name: Publish compiled candidate for parallel connected-device verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: CloudMusicAI-device-candidate
+          path: |
+            build/CloudMusicAI-unsigned.ipa
+            build/package-audit.json
+          retention-days: 7
       - name: Run native core tests
         run: |
           set -o pipefail
