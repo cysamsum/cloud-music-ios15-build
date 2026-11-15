@@ -68,4 +68,26 @@ final class CoreTests: XCTestCase {
         do { try await cache.trim(reserving: 500, protect: file); XCTFail("Must reject when the protected file fills the budget") }
         catch { XCTAssertTrue(FileManager.default.fileExists(atPath: file.path)) }
     }
+    func testFourBundledPluginsRegisterInsideNativeJavaScriptCore() throws {
+        for name in ["kugou", "netease", "qqmusic", "minilyrics"] {
+            let url = try XCTUnwrap(Bundle.main.url(forResource: "plugin-" + name, withExtension: "js", subdirectory: "Lyrics"))
+            let source = try String(contentsOf: url, encoding: .utf8)
+            let result = LyricsNetwork.run(["operation": "validate", "source": source])
+            XCTAssertNil(result["error"], "\(name): \(result)")
+            XCTAssertEqual((result["data"] as? [String: Any])?["id"] as? String, "custom." + name)
+        }
+    }
+    func testNativePluginPromiseUTF8AndCryptoBridge() throws {
+        let source = """
+        registerLyricsPlugin({id:'test.native',name:'Native',search:async(t,api)=>[{
+          trackName:api.decodeBase64(api.encodeBase64('繁體歌詞')),
+          artistName:'',duration:1,id:api.crypto({op:'md5',data:api.encodeBase64('abc')}).base64
+        }],lyrics:async()=> '[00:00]test'});
+        """
+        let result = LyricsNetwork.run(["source": source, "operation": "search", "track": [:]])
+        XCTAssertNil(result["error"], "\(result)")
+        let candidate = try XCTUnwrap((result["data"] as? [[String: Any]])?.first)
+        XCTAssertEqual(candidate["trackName"] as? String, "繁體歌詞")
+        XCTAssertEqual(candidate["id"] as? String, "kAFQmDzST7DWlj99KOF/cg==")
+    }
 }
