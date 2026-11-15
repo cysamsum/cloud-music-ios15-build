@@ -7,14 +7,21 @@
 播放列表、电台、播客、歌词与可导入 JS 接口，以及 Siri 音频搜索和播放。
 包含 AppIntentsTesting 和 SiriEvaluations 工程目标。
 
-2026-11-15：GitHub Actions 的 Xcode 27.2 已完成 iPhone 版编译和 11 项
+2026-11-15：GitHub Actions 的 Xcode 27.2 已完成 iPhone 版编译和 13 项
 原生核心测试（0 失败），生成未签名 IPA，已核对编译器生成的系统动作元数据。
+测试包含缓存淘汰和播放文件保护，以及原生 JavaScriptCore 内四个插件的注册、
+Promise 结果、UTF-8 和 MD5 桥接。跨进程 App Intents 测试 runner 另已编译通过，
+没有执行真机跨进程测试或 Siri Evaluations。
 尚未签名或真机验证；云端编译不代表 Siri 已在 iPhone 上识别或执行动作。
 GitHub Actions 只编译。开发者证书、密码、服务器账号不上传 GitHub；
 生成的 IPA 交给本地 SignTools，以 Development profile 签名后安装。
 
 当前 SignTools 的现有 Development profile 不允许新标识 `app.cloudmusic.siri`，
 需要新增匹配的描述文件和该 iPhone 设备，保留原描述文件供原应用继续使用。
+
+编译和验证记录：
+- https://github.com/gdsamsum/cloud-music-siri-ios/actions/runs/43709479191
+- https://github.com/gdsamsum/cloud-music-siri-ios/actions/runs/43709305091
 
 ## 原生快捷指令动作
 
