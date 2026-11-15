@@ -5,7 +5,8 @@ import Foundation
 // Never writes credentials or replaces any real server/library state.
 enum IntegrationFixture {
     static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--integration-tests") }
-    static let song: [String: Any] = ["id": "fixture-kiss", "title": "吻別", "artist": "張學友", "album": "整合测试", "duration": 2]
+    static var scrollPreview:Bool { ProcessInfo.processInfo.arguments.contains("--preview-lyrics-scroll") }
+    static var song: [String: Any] { ["id": "fixture-kiss", "title": "吻別", "artist": "張學友", "album": "整合测试", "duration": scrollPreview ? 64:2] }
     static func api(_ method: String, _ params: [String: String]) throws -> [String: Any] {
         switch method {
         case "ping": return ["status": "ok"]
@@ -23,10 +24,10 @@ enum IntegrationFixture {
         }
     }
     static func audio() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cloud-music-integration.wav")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(scrollPreview ? "cloud-music-scroll-integration.wav":"cloud-music-integration.wav")
         if !FileManager.default.fileExists(atPath: url.path) {
             // Two seconds of silence makes intent execution testable without music.
-            let frames = 32_000, count = UInt32(frames * 2)
+            let frames = scrollPreview ? 1_024_000:32_000, count = UInt32(frames * 2)
             var data = Data()
             func text(_ value: String) { data.append(contentsOf: value.utf8) }
             func u32(_ value: UInt32) { var v = value.littleEndian; withUnsafeBytes(of: &v) { data.append(contentsOf: $0) } }

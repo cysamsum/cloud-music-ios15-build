@@ -123,9 +123,14 @@ final class HTTPClient: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 
 struct Library {
     var server: Server
+    #if DEBUG
+    var requestOverride: ((String, [String:String]) async throws -> [String:Any])?
+    init(server: Server, request: @escaping (String, [String:String]) async throws -> [String:Any]) { self.server=server; requestOverride=request }
+    #endif
     init(server: Server = Credentials.load()) { self.server = server }
     func api(_ method: String, _ params: [String: String] = [:]) async throws -> [String: Any] {
         #if DEBUG
+        if let requestOverride { return try await requestOverride(method,params) }
         if IntegrationFixture.enabled { return try IntegrationFixture.api(method, params) }
         #endif
         let data = try await HTTPClient.shared.data(server.url(method, params))

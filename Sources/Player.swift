@@ -106,6 +106,7 @@ final class MusicPlayer: ObservableObject {
     private var artworkTask: Task<Void,Never>?
     private var artwork: UIImage?
     private(set) var localURL: URL?
+    private(set) var sourceIdentity=""
 
     private init() {
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600), queue: .main) { [weak self] time in
@@ -168,6 +169,7 @@ final class MusicPlayer: ObservableObject {
         catch { throw MusicError(Self.failure(error,stage:"音频输出初始化失败")) }
         EqualizerSettings.shared.apply()
         queue = tracks; index = selected; elapsed = 0; duration=track.duration; error = ""; localURL = local; artwork=nil
+        sourceIdentity=SHA256.hash(data:Data(server.identity.utf8)).map { String(format:"%02x",$0) }.joined()
         let item=AVPlayerItem(url:url)
         effectsStatus=await PlaybackAudioEffects.attach(to:item,radio:track.kind=="radio") ? "等待音频输出" : "音效初始化失败，保留原声播放"
         guard token==request else { throw CancellationError() }

@@ -1,6 +1,26 @@
 import XCTest
 
 final class PreviewTests:XCTestCase {
+    @MainActor func testLyricsScrollFollowsNativeSeekForwardAndBackward() throws {
+        let app=XCUIApplication()
+        app.launchArguments=["--integration-tests","--preview-player","--preview-lyrics-scroll"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["吻別"].waitForExistence(timeout:20))
+        app.segmentedControls.buttons["同步歌词"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["同步测试第1行"].waitForExistence(timeout:15))
+        let seek=app.sliders["player.seek"]
+        XCTAssertTrue(seek.waitForExistence(timeout:10))
+        seek.adjust(toNormalizedSliderPosition:0.8)
+        let late=app.webViews.staticTexts["同步测试第26行"]
+        expectation(for:NSPredicate { _,_ in late.isHittable },evaluatedWith:nil)
+        waitForExpectations(timeout:12)
+        capture(app,"04-lyrics-follow-forward-seek")
+        seek.adjust(toNormalizedSliderPosition:0.2)
+        let early=app.webViews.staticTexts["同步测试第7行"]
+        expectation(for:NSPredicate { _,_ in early.isHittable },evaluatedWith:nil)
+        waitForExpectations(timeout:12)
+        capture(app,"05-lyrics-follow-backward-seek")
+    }
     @MainActor func testPlayerCoverLyricsAndEqualizer() throws {
         let app=XCUIApplication()
         app.launchArguments=["--integration-tests","--preview-player"]

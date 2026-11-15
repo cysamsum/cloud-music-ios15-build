@@ -1,12 +1,17 @@
 (function () {
   'use strict';
   const $ = id => document.getElementById(id), core = window.LyricsCore;
-  let track = null, key = '', cache = Object.create(null), record = null, parsed = core.parse('');
+  let track = null, identity = '', key = '', cache = Object.create(null), record = null, parsed = core.parse('');
   let version = 0, searchVersion = 0, counter = 0, current = '', manualUntil = 0, lastFollow = -1;
   let importPending = false, pluginImportPending = false, candidates = [], plugins = [];
   const pending = new Map();
   function send(action, body = {}) { window.webkit.messageHandlers.avsubLyrics.postMessage({ action, ...body }); }
   function status(text) { $('status').textContent = text; }
+  function cacheKey(value) {
+    const legacy = core.trackKey(value), stable = value.trackID ? 'track:' + value.trackID : legacy;
+    if (!cache[stable] && cache[legacy]) cache[stable] = cache[legacy];
+    return stable;
+  }
   function stamp(n) { n = Math.max(0, Math.floor(Number(n) || 0)); return Math.floor(n / 60) + ':' + String(n % 60).padStart(2, '0'); }
   function controls() {
     const valid = !!(track && track.title);
@@ -51,7 +56,8 @@
     $('follow').hidden = true;
     if (indices.length && lastFollow !== indices[0]) {
       lastFollow = indices[0]; const el = $('lyrics').children[indices[0]], sc = $('scroll');
-      sc.scrollTo({ top: Math.max(0, el.offsetTop - sc.offsetTop - sc.clientHeight * .32), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+      const top = sc.scrollTop + el.getBoundingClientRect().top - sc.getBoundingClientRect().top - sc.clientTop - sc.clientHeight * .32;
+      sc.scrollTo({ top: Math.max(0, Math.min(sc.scrollHeight - sc.clientHeight, top)), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     }
   }
   function nativeRequest(url, options = {}) {
@@ -240,14 +246,19 @@
     },
     restoreCache(value) { cache = Object.assign(Object.create(null), value || {}); },
     update(value) {
-      const next = value && value.title ? core.trackKey(value) : '';
+      // AVPlayer can refine a transcoded stream's duration repeatedly. Duration
+      // changes must not clear the current LRC, restart lookup or reset scrolling.
+      const next = value && value.title ? value.trackID || JSON.stringify([value.title, value.artist, value.album]) : '';
+      const previousDuration = track && Number(track.duration) || 0;
       track = value;
-      if (next !== key) {
-        key = next; ++version; hideChooser(); $('find').disabled = false; candidates = []; $('results').replaceChildren();
+      if (next !== identity) {
+        identity = next; key = next ? cacheKey(value) : ''; ++version; hideChooser(); $('find').disabled = false; candidates = []; $('results').replaceChildren();
         $('title').textContent = value.title || '等待播放';
         $('artist').textContent = [value.artist, value.album].filter(Boolean).join(' · ') || '播放歌曲后显示歌词';
         display(null, value.title ? '正在查找歌词…' : '播放一首歌曲后查看歌词');
         if (key) lookup(false); else status('播放一首歌曲后，自动查找歌词。');
+      } else if (key && !record && previousDuration <= 0 && Number(value.duration) > 0) {
+        key = cacheKey(value); lookup(false);
       }
       paint(); controls();
     },
@@ -288,5 +299,12 @@
   $('scroll').addEventListener('touchstart', () => { manualUntil = Date.now() + 8000; lastFollow = -1; }, { passive: true });
   $('scroll').addEventListener('wheel', () => { manualUntil = Date.now() + 8000; lastFollow = -1; }, { passive: true });
   $('follow').onclick = () => { manualUntil = 0; lastFollow = -1; paint(); };
+  // A new WKWebView or embedded layout may initially have zero available height.
+  // Re-centre after the actual viewport is established, without a polling timer.
+  if (typeof ResizeObserver === 'function') {
+    const observer = new ResizeObserver(() => { lastFollow = -1; paint(); });
+    observer.observe($('scroll'));
+    window.addEventListener('pagehide', () => observer.disconnect(), { once: true });
+  }
   controls();
 })();

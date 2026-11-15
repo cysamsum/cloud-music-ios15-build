@@ -28,7 +28,7 @@ struct RootView: View {
                         NavigationLink { EqualizerView() } label: { Label("均衡器与增益",systemImage:"slider.horizontal.3") }
                         NavigationLink { SettingsView(onChange:{serverRevision += 1}) } label: { Label("服务器与缓存",systemImage:"gearshape") }
                     }
-                    Section { Text("云音乐 AI · 1.1").foregroundStyle(.secondary) }
+                    Section { Text("云音乐 AI · 1.1.1").foregroundStyle(.secondary) }
                 }.navigationTitle("更多")
             }.tabItem { Label("更多",systemImage:"ellipsis") }
         }
@@ -265,7 +265,7 @@ struct NowPlayingView: View {
             if player.current?.kind != "radio" {
                 Slider(value:Binding(get:{seeking ? seekPosition:min(player.elapsed,max(1,player.duration))},set:{seekPosition=$0}),in:0...max(1,player.duration),onEditingChanged:{ editing in
                     if editing { seekPosition=player.elapsed } else { player.seek(seekPosition) }; seeking=editing
-                }).disabled(player.duration<=0).tint(.mint)
+                }).disabled(player.duration<=0).tint(.mint).accessibilityIdentifier("player.seek")
                 HStack { Text(time(seeking ? seekPosition:player.elapsed)); Spacer(); Text(time(player.duration)) }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             } else { HStack(spacing:6) { Circle().fill(.red).frame(width:6,height:6); Text("LIVE · 网络直播").font(.caption.bold()) } }
             HStack(spacing:36) {
@@ -343,7 +343,7 @@ struct SettingsView: View {
                 Text("Siri 音频接口由系统解析请求；服务器无法匹配或有多个版本时需要选择结果。")
                 Text("新应用与旧云音乐独立，需重新填写服务器。凭据保存在本机钥匙串。")
             }
-            Section("关于") { Text("云音乐 AI · 1.1\nSubsonic / OpenSubsonic 音乐播放器") }
+            Section("关于") { Text("云音乐 AI · 1.1.1\nSubsonic / OpenSubsonic 音乐播放器") }
         }.navigationTitle("设置").task { usage = await AudioCache.shared.usage() }
     }
 }

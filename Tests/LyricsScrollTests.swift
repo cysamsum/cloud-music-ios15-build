@@ -1,0 +1,57 @@
+import XCTest
+import WebKit
+import UIKit
+@testable import CloudMusicAI
+
+final class LyricsScrollTests:XCTestCase {
+    @MainActor func testEmbeddedWebViewFollowsTimeSeekDurationChangesAndManualResume() async throws {
+        let config=WKWebViewConfiguration()
+        let bridge=LyricsBridge()
+        config.userContentController.add(bridge,name:"avsubLyrics")
+        let web=WKWebView(frame:CGRect(x:0,y:0,width:390,height:430),configuration:config)
+        let scene=try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window=UIWindow(windowScene:scene),controller=UIViewController()
+        window.frame=web.frame
+        let previous=UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first { $0.isKeyWindow }
+        window.rootViewController=controller; controller.view.addSubview(web); window.makeKeyAndVisible()
+        defer { config.userContentController.removeScriptMessageHandler(forName:"avsubLyrics"); web.stopLoading(); window.isHidden=true; previous?.makeKey() }
+        let url=try XCTUnwrap(Bundle.main.url(forResource:"index",withExtension:"html",subdirectory:"Lyrics"))
+        web.loadFileURL(url,allowingReadAccessTo:url.deletingLastPathComponent())
+        var ready=false
+        for _ in 0..<100 {
+            if (try? await web.evaluateJavaScript("typeof window.AVSubLyrics === 'object'")) as? Bool == true { ready=true; break }
+            try await Task.sleep(for:.milliseconds(100))
+        }
+        XCTAssertTrue(ready)
+        let text=(0..<30).map { n in String(format:"[%02d:%02d]第%d行同步测试",n*2/60,n*2%60,n) }.joined(separator:"\n")
+        let track:[String:Any]=["trackID":"test:stable-song","title":"滚动测试","artist":"歌手","duration":60,"elapsed":0,"playing":true]
+        let js=LyricsNetwork.json(track),record=LyricsNetwork.json(["text":text,"source":"本地测试","offset":0] as [String:Any])
+        _=try await web.evaluateJavaScript("document.body.classList.add('embedded');window.AVSubLyrics.restoreCache({[LyricsCore.trackKey(\(js))]:\(record)});window.AVSubLyrics.update(\(js))")
+        func state(_ elapsed:Int,_ duration:Double=60) async throws -> [String:Any] {
+            var next=track; next["elapsed"]=elapsed; next["duration"]=duration
+            _=try await web.evaluateJavaScript("window.AVSubLyrics.update(\(LyricsNetwork.json(next)))")
+            try await Task.sleep(for:.milliseconds(650))
+            let raw=try await web.evaluateJavaScript("JSON.stringify((()=>{const s=document.getElementById('scroll'),p=document.querySelector('.line.current');return {top:s.scrollTop,height:s.clientHeight,full:s.scrollHeight,rows:document.querySelectorAll('.line').length,active:p&&p.textContent,visible:!!p&&p.getBoundingClientRect().top>=s.getBoundingClientRect().top&&p.getBoundingClientRect().bottom<=s.getBoundingClientRect().bottom,follow:!document.getElementById('follow').hidden}})())") as! String
+            return try JSONSerialization.jsonObject(with:Data(raw.utf8)) as! [String:Any]
+        }
+        let forward=try await state(48)
+        XCTAssertEqual(forward["active"] as? String,"第24行同步测试")
+        XCTAssertEqual(forward["visible"] as? Bool,true)
+        XCTAssertGreaterThan((forward["top"] as? Double) ?? 0,100)
+        XCTAssertLessThan((forward["height"] as? Double) ?? 0,430)
+        let refined=try await state(50,61.7)
+        XCTAssertEqual(refined["rows"] as? Int,30,"Refined MP3 duration must not replace the loaded LRC")
+        XCTAssertEqual(refined["active"] as? String,"第25行同步测试")
+        let backward=try await state(8,62.3)
+        XCTAssertEqual(backward["active"] as? String,"第4行同步测试")
+        XCTAssertEqual(backward["visible"] as? Bool,true)
+        _=try await web.evaluateJavaScript("document.getElementById('scroll').dispatchEvent(new Event('touchstart'))")
+        let held=try await state(50,62.3)
+        XCTAssertEqual(held["follow"] as? Bool,true)
+        XCTAssertEqual(held["top"] as? Double,backward["top"] as? Double)
+        _=try await web.evaluateJavaScript("document.getElementById('follow').click()")
+        let resumed=try await state(50,62.3)
+        XCTAssertEqual(resumed["visible"] as? Bool,true)
+        XCTAssertEqual(resumed["follow"] as? Bool,false)
+    }
+}

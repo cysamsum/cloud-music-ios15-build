@@ -51,12 +51,23 @@ struct ArtistEntity {
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
     init(id: String, name: String) { self.id = id; albums = []; songs = []; self.name = name }
 }
-struct ArtistQuery: EntityQuery {
+struct ArtistQuery: EntityStringQuery {
+    func entities(matching string:String) async throws -> [ArtistEntity] {
+        try await Library().artists(string).map { ArtistEntity(id:$0.id,name:$0.name) }
+    }
+    func suggestedEntities() async throws -> [ArtistEntity] {
+        let r=try await Library().api("getArtists")
+        let indices=Library.objects((r["artists"] as? [String:Any])?["index"])
+        return indices.flatMap { Library.objects($0["artist"]) }.prefix(50).compactMap {
+            guard let id=$0["id"] as? String,let name=$0["name"] as? String else { return nil }
+            return ArtistEntity(id:id,name:name)
+        }
+    }
     func entities(for identifiers: [String]) async throws -> [ArtistEntity] {
         var values: [ArtistEntity] = []
         for id in identifiers.prefix(50) {
-            let r = try await Library().api("getArtist", ["id": id])
-            if let a = r["artist"] as? [String: Any], let name = a["name"] as? String { values.append(ArtistEntity(id: id, name: name)) }
+            let artist=try await Library().artist(id)
+            values.append(ArtistEntity(id:artist.id,name:artist.name))
         }
         return values
     }
@@ -119,6 +130,8 @@ struct PlaylistQuery: EntityStringQuery {
 @UnionValue
 enum AudioEntity {
     case song(SongEntity)
+    case artist(ArtistEntity)
+    case album(AlbumEntity)
     case playlist(PlaylistEntity)
     case liveRadioStation(RadioEntity)
 
@@ -126,10 +139,7 @@ enum AudioEntity {
         func values(for input: AudioSearch) async throws -> [AudioEntity] {
             switch input.criteria {
             case .searchQuery(let query):
-                let songs = try await SongQuery().entities(matching: query)
-                let lists = try await PlaylistQuery().entities(matching: query)
-                let stations = try await RadioQuery().entities(matching: query)
-                return songs.map(AudioEntity.song) + lists.map(AudioEntity.playlist) + stations.map(AudioEntity.liveRadioStation)
+                return try await AudioCatalog.resolve(query)
             case .unspecified:
                 let starred = try await Library().favorites()
                 let tracks = starred.isEmpty ? try await Library().random() : starred
@@ -164,7 +174,7 @@ struct WarmupAudioQueueResult: TransientAppEntity {
 @AppIntent(schema: .audio.playAudio)
 struct PlayAudioIntent: AudioPlaybackIntent {
     static let title: LocalizedStringResource = "播放音乐"
-    static let description = IntentDescription("从云音乐 AI 的音乐服务器播放歌曲或播放列表。")
+    static let description = IntentDescription("从云音乐 AI 的音乐服务器播放单曲、歌手的全部歌曲、专辑、播放列表或电台。歌手会创建多首歌曲队列并连续播放。")
     var audioEntity: AudioEntity
     @Parameter(default: []) var playbackAttributes: Set<PlaybackAttributes>
     var queueLocation: QueueInsertionLocation?
@@ -172,12 +182,7 @@ struct PlayAudioIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        let tracks: [Track]
-        switch audioEntity {
-        case .song(let song): tracks = [try await Library().song(song.id)]
-        case .playlist(let list): tracks = try await Library().playlist(list.id)
-        case .liveRadioStation(let station): tracks = try await RadioQuery().tracks(for: station.id)
-        }
+        let tracks=try await AudioCatalog.tracks(for:audioEntity)
         guard !tracks.isEmpty else { throw MusicError("没有找到可以播放的音频") }
         let player = MusicPlayer.shared
         player.shuffle = playbackAttributes.contains(.shuffle); player.repeatQueue = playbackAttributes.contains(.repeat)
@@ -227,6 +232,7 @@ struct CloudMusicShortcuts: AppShortcutsProvider {
         AppShortcut(intent: SearchMusicIntent(), phrases: ["在\(.applicationName)搜索音乐"], shortTitle: "搜索音乐", systemImageName: "magnifyingglass")
         AppShortcut(intent: ResumeMusicIntent(), phrases: ["用\(.applicationName)播放音乐", "继续播放\(.applicationName)"], shortTitle: "继续播放音乐", systemImageName: "play.circle")
         AppShortcut(intent: PlayRadioIntent(), phrases: ["用\(.applicationName)播放电台"], shortTitle: "播放电台", systemImageName: "radio")
+        AppShortcut(intent: PlayArtistIntent(), phrases: ["用\(.applicationName)播放\(\.$artist)的歌", "用\(.applicationName)播放\(\.$artist)的列表", "用\(.applicationName)播放歌手音乐"], shortTitle: "播放歌手音乐", systemImageName: "person.wave.2")
         AppShortcut(intent: PauseMusicIntent(), phrases: ["暂停\(.applicationName)"], shortTitle: "暂停播放", systemImageName: "pause.circle")
         AppShortcut(intent: NextMusicIntent(), phrases: ["\(.applicationName)下一首"], shortTitle: "下一首", systemImageName: "forward.end")
         AppShortcut(intent: PreviousMusicIntent(), phrases: ["\(.applicationName)上一首"], shortTitle: "上一首", systemImageName: "backward.end")
@@ -271,6 +277,18 @@ struct PlayRadioIntent: AudioPlaybackIntent {
     @Parameter(title: "电台", description: "在音乐服务器中配置的网络电台") var station: RadioEntity
     @MainActor func perform() async throws -> some IntentResult {
         try await MusicPlayer.shared.play(RadioQuery().tracks(for: station.id)); return .result()
+    }
+}
+struct PlayArtistIntent: AudioPlaybackIntent {
+    static let title:LocalizedStringResource="播放歌手音乐"
+    static let description=IntentDescription("播放服务器中指定歌手的歌曲列表，依次连续播放多首歌曲。可在快捷指令里预选歌手。")
+    @Parameter(title:"歌手",description:"要播放歌曲列表的歌手，支持简体与繁体中文") var artist:ArtistEntity
+    static var parameterSummary:some ParameterSummary { Summary("播放\(\.$artist)的歌曲列表") }
+    @MainActor func perform() async throws -> some IntentResult {
+        let tracks=try await Library().artistSongs(artist.id)
+        guard !tracks.isEmpty else { throw MusicError("服务器中没有找到这位歌手的歌曲") }
+        try await MusicPlayer.shared.play(tracks)
+        return .result()
     }
 }
 struct PauseMusicIntent: AppIntent {
