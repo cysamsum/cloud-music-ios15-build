@@ -2,6 +2,7 @@ import Foundation
 import AVFoundation
 import MediaPlayer
 import Combine
+import UIKit
 
 actor AudioCache {
     static let shared = AudioCache()
@@ -88,6 +89,9 @@ final class MusicPlayer: ObservableObject {
     @Published var index = 0
     @Published var elapsed: Double = 0
     @Published var playing = false
+    @Published var buffering = false
+    @Published var duration: Double = 0
+    @Published var effectsStatus = "播放后显示音效状态"
     @Published var error = ""
     @Published var repeatQueue = false
     @Published var shuffle = false
@@ -96,6 +100,10 @@ final class MusicPlayer: ObservableObject {
     private var observer: Any?
     private var endObserver: NSObjectProtocol?
     private var token = UUID()
+    private var itemObserver: NSKeyValueObservation?
+    private var stateObserver: NSKeyValueObservation?
+    private var artworkTask: Task<Void,Never>?
+    private var artwork: UIImage?
     private(set) var localURL: URL?
 
     private init() {
@@ -103,11 +111,22 @@ final class MusicPlayer: ObservableObject {
             Task { @MainActor in
                 guard let self else { return }
                 if time.seconds.isFinite { self.elapsed = max(0, time.seconds) }
+                if let value = self.player.currentItem?.duration.seconds, value.isFinite, value>0 { self.duration=value }
+                let status=CMGetAudioEffectsStatus()
+                self.effectsStatus=status<0 ? "当前输出格式未启用音效，保留原声播放" : CMGetAudioEffectsFrames()>0 ? "音效处理已接入当前音频" : "等待音频输出"
                 if self.playing && Int(self.elapsed) % 15 == 0 { self.saveQueue() }
                 if let failure = self.player.currentItem?.error, self.error.isEmpty {
                     self.error = "音频播放失败，请检查服务器转码或网络"; self.playing = false
                     _ = failure
                 }
+            }
+        }
+        stateObserver=player.observe(\.timeControlStatus,options:[.new]) { [weak self] _,_ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.buffering=self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                self.playing=self.player.timeControlStatus != .paused
+                self.updateNowPlaying()
             }
         }
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
@@ -144,11 +163,29 @@ final class MusicPlayer: ObservableObject {
         let local = await AudioCache.shared.cached(track, server: server)
         let url = try local ?? Library(server: server).stream(track)
         guard token == request else { throw CancellationError() }
-        try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.allowAirPlay])
-        try AVAudioSession.sharedInstance().setActive(true)
-        queue = tracks; index = selected; elapsed = 0; error = ""; localURL = local
-        player.replaceCurrentItem(with: AVPlayerItem(url: url))
+        do { try PlaybackAudioSession.activate() }
+        catch { throw MusicError(Self.failure(error,stage:"音频输出初始化失败")) }
+        EqualizerSettings.shared.apply()
+        queue = tracks; index = selected; elapsed = 0; duration=track.duration; error = ""; localURL = local; artwork=nil
+        let item=AVPlayerItem(url:url)
+        effectsStatus=CMInstallAudioEffects(item) ? "等待音频输出" : "音效初始化失败，保留原声播放"
+        itemObserver=item.observe(\.status,options:[.new]) { [weak self] item,_ in
+            Task { @MainActor in
+                guard let self,self.player.currentItem===item else { return }
+                if item.status == .failed {
+                    self.error=Self.failure(item.error ?? MusicError("服务器没有返回可播放音频"),stage:"播放失败")
+                    self.playing=false; self.buffering=false
+                }
+            }
+        }
+        player.replaceCurrentItem(with: item)
         player.play(); playing = true; updateNowPlaying(); saveQueue()
+        artworkTask?.cancel()
+        artworkTask=Task {
+            let result=await ArtworkStore.shared.load(track,server:server,online:UserDefaults.standard.object(forKey:"autoAlbumCover") as? Bool ?? true)
+            guard !Task.isCancelled,token==request else { return }
+            artwork=result?.image; updateNowPlaying()
+        }
     }
     func insert(_ tracks: [Track], next: Bool) async throws {
         if current == nil { try await play(tracks); return }
@@ -168,10 +205,11 @@ final class MusicPlayer: ObservableObject {
     func resume() {
         guard let t = current else { return }
         if t.duration > 0 && elapsed >= t.duration - 1 { seek(0) }
-        try? AVAudioSession.sharedInstance().setActive(true); player.play(); playing = true; updateNowPlaying()
+        do { try PlaybackAudioSession.activate(); error=""; player.play(); playing = true; updateNowPlaying() }
+        catch { self.error=Self.failure(error,stage:"音频输出初始化失败"); playing=false }
     }
     func pause() { player.pause(); playing = false; updateNowPlaying(); saveQueue() }
-    func stop() { token = UUID(); pause(); player.replaceCurrentItem(with: nil); localURL = nil; queue = []; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
+    func stop() { token = UUID(); artworkTask?.cancel(); pause(); itemObserver=nil; player.replaceCurrentItem(with: nil); localURL = nil; queue = []; duration=0; artwork=nil; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
     func toggle() { playing ? pause() : resume() }
     func seek(_ seconds: Double) { player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 600)); elapsed = max(0, seconds); updateNowPlaying() }
     private var historyKey: String {
@@ -195,9 +233,17 @@ final class MusicPlayer: ObservableObject {
     }
     private func updateNowPlaying() {
         guard let track = current else { return }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = [MPMediaItemPropertyTitle: track.title, MPMediaItemPropertyArtist: track.artist,
-            MPMediaItemPropertyAlbumTitle: track.album, MPMediaItemPropertyPlaybackDuration: track.duration,
+        var info:[String:Any] = [MPMediaItemPropertyTitle: track.title, MPMediaItemPropertyArtist: track.artist,
+            MPMediaItemPropertyAlbumTitle: track.album, MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed, MPNowPlayingInfoPropertyPlaybackRate: playing ? 1.0 : 0.0]
+        if let artwork { info[MPMediaItemPropertyArtwork]=MPMediaItemArtwork(boundsSize:artwork.size) { _ in artwork } }
+        if track.kind == "radio" { info[MPNowPlayingInfoPropertyIsLiveStream]=true }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo=info
+    }
+    static func failure(_ error:Error,stage:String) -> String {
+        let ns=error as NSError
+        // NSError descriptions may contain authenticated stream URLs. Display the code only.
+        return "\(stage)（\(ns.domain) \(ns.code)）。请检查网络、音频格式或服务器转码。"
     }
 }
 

@@ -40,8 +40,8 @@
     t.originalTitle = input.originalTitle === undefined ? input.title || '' : input.originalTitle;
     t.originalArtist = input.originalArtist === undefined ? input.artist || '' : input.originalArtist;
     t.originalAlbum = input.originalAlbum === undefined ? input.album || '' : input.originalAlbum;
-    t.title = text.simplify(t.originalTitle).replace(/\.(mp3|flac|m4a|wav|aac|ogg|opus|ape|wma)$/i, '').replace(/^\s*\d{1,3}[\s._-]+/, '').trim();
-    t.artist = text.simplify(t.originalArtist).trim();
+    t.title = text.simplify(input.queryTitle === undefined ? t.originalTitle : input.queryTitle).replace(/\.(mp3|flac|m4a|wav|aac|ogg|opus|ape|wma)$/i, '').replace(/^\s*\d{1,3}[\s._-]+/, '').trim();
+    t.artist = text.simplify(input.queryArtist === undefined ? t.originalArtist : input.queryArtist).trim();
     t.album = text.simplify(t.originalAlbum).trim();
     if (!t.artist) {
       const parts = t.title.match(/^(.{1,40}?)\s*[-–—]\s*(.+)$/u);

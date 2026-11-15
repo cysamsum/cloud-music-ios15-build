@@ -4,7 +4,7 @@ import AVKit
 @main
 struct CloudMusicApp: App {
     init() {
-        UserDefaults.standard.register(defaults: ["cacheMB": 512])
+        UserDefaults.standard.register(defaults: ["cacheMB": 512,"autoAlbumCover":true])
         CloudMusicShortcuts.updateAppShortcutParameters()
     }
     var body: some Scene { WindowGroup { RootView() } }
@@ -14,27 +14,54 @@ struct RootView: View {
     @StateObject private var player = MusicPlayer.shared
     @State private var showPlayer = false
     @State private var serverRevision = 0
+    @Environment(\.scenePhase) private var phase
     var body: some View {
         TabView {
-            NavigationStack { LibraryView(title: "曲库", section: "folders") }.tabItem { Label("曲库", systemImage: "square.stack") }
-            NavigationStack { SearchView() }.tabItem { Label("搜索", systemImage: "magnifyingglass") }
-            NavigationStack { LibraryView(title: "播放列表", section: "playlists") }.tabItem { Label("列表", systemImage: "music.note.list") }
-            NavigationStack { LibraryView(title: "电台", section: "radio") }.tabItem { Label("电台", systemImage: "radio") }
-            NavigationStack { LibraryView(title: "播客", section: "podcasts") }.tabItem { Label("播客", systemImage: "mic") }
-            NavigationStack { SettingsView(onChange: { serverRevision += 1 }) }.tabItem { Label("设置", systemImage: "gearshape") }
+            shell { LibraryView(title: "曲库", section: "folders") }.tabItem { Label("曲库", systemImage: "square.stack") }
+            shell { SearchView() }.tabItem { Label("搜索", systemImage: "magnifyingglass") }
+            shell { LibraryView(title: "播放列表", section: "playlists") }.tabItem { Label("列表", systemImage: "music.note.list") }
+            shell { LibraryView(title: "电台", section: "radio") }.tabItem { Label("电台", systemImage: "radio") }
+            shell {
+                List {
+                    Section("收听") { NavigationLink("播客",systemImage:"mic") { LibraryView(title:"播客",section:"podcasts") } }
+                    Section("音乐设置") {
+                        NavigationLink("均衡器与增益",systemImage:"slider.horizontal.3") { EqualizerView() }
+                        NavigationLink("服务器与缓存",systemImage:"gearshape") { SettingsView(onChange:{serverRevision += 1}) }
+                    }
+                    Section { Text("云音乐 AI · 1.1").foregroundStyle(.secondary) }
+                }.navigationTitle("更多")
+            }.tabItem { Label("更多",systemImage:"ellipsis") }
         }
         .id(serverRevision)
-        .tint(.indigo)
-        .safeAreaInset(edge: .bottom) {
-            if let t = player.current {
-                HStack {
-                    Button { showPlayer = true } label: { VStack(alignment: .leading) { Text(t.title).lineLimit(1); Text(t.artist).font(.caption).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, alignment: .leading) }
-                    Button { player.toggle() } label: { Image(systemName: player.playing ? "pause.fill" : "play.fill").padding() }
-                    Button { Task { await player.next() } } label: { Image(systemName: "forward.end.fill").padding() }
-                }.padding(.horizontal).background(.regularMaterial)
+        .tint(.mint)
+        .onChange(of:player.current?.key) { _,key in if key != nil && phase == .active { showPlayer=true } }
+        .fullScreenCover(isPresented: $showPlayer) { NavigationStack { NowPlayingView() }.tint(.mint) }
+        .task {
+            #if DEBUG
+            if IntegrationFixture.enabled && ProcessInfo.processInfo.arguments.contains("--preview-player") {
+                try? await player.play([Track(IntegrationFixture.song)])
+                player.pause(); player.seek(0.6); showPlayer=true
+            }
+            #endif
+        }
+    }
+    private func shell<Content:View>(@ViewBuilder content:()->Content) -> some View {
+        NavigationStack {
+            content().safeAreaInset(edge:.bottom,spacing:0) {
+                if let t=player.current {
+                    HStack(spacing:12) {
+                        Button { showPlayer=true } label: {
+                            HStack(spacing:12) {
+                                Artwork(track:t).frame(width:44,height:44).clipShape(RoundedRectangle(cornerRadius:10))
+                                VStack(alignment:.leading,spacing:3) { Text(t.title).font(.subheadline.bold()).lineLimit(1); Text(player.buffering ? "正在缓冲…":t.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1) }.frame(maxWidth:.infinity,alignment:.leading)
+                            }
+                        }.buttonStyle(.plain).accessibilityIdentifier("player.open")
+                        Button { player.toggle() } label: { Image(systemName:player.playing ? "pause.fill":"play.fill").frame(width:44,height:44) }.accessibilityLabel("播放或暂停")
+                        Button { Task { await player.next() } } label: { Image(systemName:"forward.end.fill").frame(width:44,height:44) }.accessibilityLabel("下一首")
+                    }.padding(12).background(.regularMaterial,in:RoundedRectangle(cornerRadius:18)).padding(.horizontal,12).padding(.vertical,6)
+                }
             }
         }
-        .sheet(isPresented: $showPlayer) { NavigationStack { NowPlayingView() } }
     }
 }
 
@@ -58,7 +85,7 @@ struct LibraryView: View {
             }
             ForEach(items) { value in
                 NavigationLink { LibraryView(title: value.title, item: value) } label: {
-                    Label(value.title, systemImage: value.kind == "playlist" ? "music.note.list" : "folder")
+                    Label(value.title, systemImage: value.kind == "playlist" ? "music.note.list" : value.kind == "radio" ? "radio" : "folder")
                 }
             }
             if !tracks.isEmpty {
@@ -95,7 +122,7 @@ struct TrackRow: View {
                     Artwork(track: track).frame(width: 46, height: 46).clipShape(RoundedRectangle(cornerRadius: 8))
                     VStack(alignment: .leading) { Text(track.title).foregroundStyle(.primary); Text([track.artist, track.album].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }
                 }
-            }
+            }.buttonStyle(.plain)
             if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.secondary) }
         }
         .contextMenu {
@@ -107,12 +134,17 @@ struct TrackRow: View {
 
 struct Artwork: View {
     let track: Track
+    var onlineFallback=false
+    var revision=0
+    @AppStorage("autoAlbumCover") private var autoCover=true
+    @State private var result:AlbumArtwork?
     var body: some View {
         Group {
-            if !track.cover.isEmpty, let url = try? Credentials.load().url("getCoverArt", ["id": track.cover, "size": "500"]) {
-                AsyncImage(url: url) { image in image.resizable().scaledToFill() } placeholder: { placeholder }
-            } else { placeholder }
-        }.clipped()
+            if let result { Image(uiImage:result.image).resizable().scaledToFill() }
+            else { placeholder }
+        }.clipped().task(id:ArtworkStore.key(track,server:Credentials.load())+"|\(onlineFallback)|\(autoCover)|\(revision)") {
+            result=await ArtworkStore.shared.load(track,server:Credentials.load(),online:onlineFallback && autoCover,force:revision>0)
+        }
     }
     private var placeholder: some View { ZStack { LinearGradient(colors: [.indigo.opacity(0.7), .purple.opacity(0.4)], startPoint: .topLeading, endPoint: .bottomTrailing); Image(systemName: "music.note").font(.largeTitle).foregroundStyle(.white) } }
 }
@@ -152,37 +184,92 @@ struct SearchView: View {
 
 struct NowPlayingView: View {
     @ObservedObject private var player = MusicPlayer.shared
-    @State private var showLyrics = false
+    @AppStorage("playerDisplay") private var display="cover"
     @State private var showQueue = false
+    @State private var coverRevision=0
+    @State private var seeking=false
+    @State private var seekPosition:Double=0
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        ScrollView {
+        ZStack {
+            LinearGradient(colors:[Color(red:0.08,green:0.19,blue:0.21),Color(red:0.025,green:0.06,blue:0.09)],startPoint:.topLeading,endPoint:.bottomTrailing).ignoresSafeArea()
             if let t = player.current {
-                VStack(spacing: 22) {
-                    Artwork(track: t).aspectRatio(1, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 24))
-                    Text(t.title).font(.title2.bold()).multilineTextAlignment(.center)
-                    Text([t.artist, t.album].filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary)
-                    if t.duration > 0 { Slider(value: Binding(get: { min(player.elapsed, t.duration) }, set: { player.seek($0) }), in: 0...max(t.duration, 1)) }
-                    HStack { Text(time(player.elapsed)); Spacer(); Text(time(t.duration)) }.font(.caption.monospacedDigit())
-                    HStack(spacing: 42) {
-                        Button { Task { await player.previous() } } label: { Image(systemName: "backward.end.fill") }
-                        Button { player.toggle() } label: { Image(systemName: player.playing ? "pause.circle.fill" : "play.circle.fill").font(.system(size: 64)) }
-                        Button { Task { await player.next() } } label: { Image(systemName: "forward.end.fill") }
-                    }.font(.title)
-                    HStack {
-                        Button("歌词", systemImage: "quote.bubble") { showLyrics = true }
-                        Spacer()
-                        Button("队列", systemImage: "list.bullet") { showQueue = true }
+                VStack(spacing:16) {
+                    Picker("播放页面",selection:$display) { Text("专辑封面").tag("cover"); Text("同步歌词").tag("lyrics") }.pickerStyle(.segmented).accessibilityIdentifier("player.display")
+                    if display=="lyrics" {
+                        HStack(spacing:14) {
+                            Artwork(track:t,onlineFallback:true,revision:coverRevision).frame(width:64,height:64).clipShape(RoundedRectangle(cornerRadius:14))
+                            songInfo(t,compact:true)
+                        }
+                        if t.kind=="radio" {
+                            ContentUnavailableView("正在收听直播",systemImage:"radio",description:Text("直播电台没有固定的歌曲进度。切换到歌曲后可自动匹配同步歌词。"))
+                        } else {
+                            LyricsPanel { display="cover" }.clipShape(RoundedRectangle(cornerRadius:20)).accessibilityIdentifier("player.lyrics")
+                        }
+                    } else {
+                        ScrollView(showsIndicators:false) {
+                            VStack(spacing:22) {
+                                Artwork(track:t,onlineFallback:true,revision:coverRevision).aspectRatio(1,contentMode:.fit)
+                                    .clipShape(RoundedRectangle(cornerRadius:28)).shadow(color:.black.opacity(0.35),radius:22,y:12)
+                                    .padding(.horizontal,8).padding(.top,14)
+                                    .contextMenu { Button("重新匹配专辑封面") { coverRevision += 1 } }
+                                songInfo(t,compact:false)
+                                Button("查看同步歌词",systemImage:"quote.bubble") { display="lyrics" }.buttonStyle(.bordered).tint(.mint)
+                            }.frame(maxWidth:520).frame(maxWidth:.infinity).padding(.bottom,8)
+                        }
                     }
-                    Toggle("随机播放", isOn: $player.shuffle)
-                    Toggle("循环队列", isOn: $player.repeatQueue)
-                    if !player.error.isEmpty { Text(player.error).foregroundStyle(.red) }
-                }.padding(24)
+                }.padding(.horizontal,24).padding(.top,12)
             } else { ContentUnavailableView("未播放", systemImage: "music.note", description: Text("在曲库选择歌曲或使用 Siri 点播")) }
-        }.navigationTitle("正在播放").navigationBarTitleDisplayMode(.inline)
-        .toolbar { Button("完成") { dismiss() } }
-        .sheet(isPresented: $showLyrics) { LyricsView() }
-        .sheet(isPresented: $showQueue) { NavigationStack { List(Array(player.queue.enumerated()), id: \.offset) { i, t in TrackRow(track: t) { Task { try? await player.play(player.queue, at: i) } } }.navigationTitle("播放队列") } }
+        }.safeAreaInset(edge:.bottom,spacing:0) { if player.current != nil { transport.padding(.horizontal,28).padding(.vertical,12) } }
+        .navigationTitle(player.current?.kind=="radio" ? "直播电台":"正在播放").navigationBarTitleDisplayMode(.inline).preferredColorScheme(.dark)
+        .toolbar {
+            ToolbarItem(placement:.topBarLeading) { Button { dismiss() } label: { Image(systemName:"chevron.down") }.accessibilityLabel("收起播放器") }
+            ToolbarItem(placement:.topBarTrailing) { NavigationLink { EqualizerView() } label: { Image(systemName:"slider.horizontal.3") }.accessibilityLabel("均衡器与增益").accessibilityIdentifier("player.equalizer") }
+        }
+        .sheet(isPresented:$showQueue) {
+            NavigationStack {
+                List(Array(player.queue.enumerated()),id:\.offset) { i,t in TrackRow(track:t) { Task { do { try await player.play(player.queue,at:i) } catch { player.error=error.localizedDescription } } } }
+                .navigationTitle("播放队列").toolbar { Button("完成") { showQueue=false } }
+            }
+        }
+    }
+    private func songInfo(_ t:Track,compact:Bool) -> some View {
+        VStack(alignment:compact ? .leading:.center,spacing:7) {
+            Text(t.title).font(compact ? .headline:.title2.bold()).lineLimit(2).multilineTextAlignment(compact ? .leading:.center)
+            Text([t.artist,t.album].filter { !$0.isEmpty }.joined(separator:" · ")).font(.subheadline).foregroundStyle(.secondary).lineLimit(compact ? 1:2)
+        }.frame(maxWidth:.infinity,alignment:compact ? .leading:.center)
+    }
+    private var transport:some View {
+        VStack(spacing:12) {
+            if !player.error.isEmpty {
+                HStack {
+                    Text(player.error).font(.caption).foregroundStyle(.red).lineLimit(3)
+                    Button("重试") { Task { do { try await player.play(player.queue,at:player.index) } catch { player.error=error.localizedDescription } } }
+                }
+            }
+            if player.current?.kind != "radio" {
+                Slider(value:Binding(get:{seeking ? seekPosition:min(player.elapsed,max(1,player.duration))},set:{seekPosition=$0}),in:0...max(1,player.duration),onEditingChanged:{ editing in
+                    if editing { seekPosition=player.elapsed } else { player.seek(seekPosition) }; seeking=editing
+                }).disabled(player.duration<=0).tint(.mint)
+                HStack { Text(time(seeking ? seekPosition:player.elapsed)); Spacer(); Text(time(player.duration)) }.font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            } else { HStack(spacing:6) { Circle().fill(.red).frame(width:6,height:6); Text("LIVE · 网络直播").font(.caption.bold()) } }
+            HStack(spacing:36) {
+                Button { Task { await player.previous() } } label: { Image(systemName:"backward.end.fill").font(.title2).frame(width:48,height:52) }.accessibilityLabel("上一首")
+                Button { player.toggle() } label: { ZStack {
+                    Circle().fill(.mint).frame(width:72,height:72)
+                    if player.buffering { ProgressView().tint(.black) }
+                    else { Image(systemName:player.playing ? "pause.fill":"play.fill").font(.system(size:28,weight:.bold)).foregroundStyle(.black).offset(x:player.playing ? 0:2) }
+                } }.accessibilityLabel(player.playing ? "暂停":"播放").accessibilityIdentifier("player.playPause")
+                Button { Task { await player.next() } } label: { Image(systemName:"forward.end.fill").font(.title2).frame(width:48,height:52) }.accessibilityLabel("下一首")
+            }.foregroundStyle(.white)
+            HStack {
+                Button { player.shuffle.toggle() } label: { Image(systemName:"shuffle").foregroundStyle(player.shuffle ? Color.mint:Color.secondary).frame(width:44,height:40) }.accessibilityLabel("随机播放")
+                Spacer()
+                Button { showQueue=true } label: { Label("队列 · \(player.queue.count)",systemImage:"list.bullet") }.font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button { player.repeatQueue.toggle() } label: { Image(systemName:"repeat").foregroundStyle(player.repeatQueue ? Color.mint:Color.secondary).frame(width:44,height:40) }.accessibilityLabel("循环播放")
+            }
+        }
     }
     private func time(_ seconds: Double) -> String { let n = Int(max(0, seconds)); return String(format: "%d:%02d", n / 60, n % 60) }
 }
@@ -194,6 +281,7 @@ struct SettingsView: View {
     @State private var busy = false
     @State private var usage: Int64 = 0
     @AppStorage("cacheMB") private var cacheMB = 512
+    @AppStorage("autoAlbumCover") private var autoCover=true
     var body: some View {
         Form {
             Section("音乐服务器") {
@@ -220,12 +308,18 @@ struct SettingsView: View {
                 Text("已使用 \(usage / 1024 / 1024) MB；长按歌曲可缓存，超过上限自动清理最早使用的文件。")
                 Button("清理缓存") { Task { do { try await AudioCache.shared.clear(protect: MusicPlayer.shared.localURL); usage = await AudioCache.shared.usage() } catch { status = error.localizedDescription } } }
             }
+            Section("封面与音效") {
+                Toggle("自动查找专辑封面",isOn:$autoCover)
+                Text("优先使用曲库封面；正在播放的歌曲缺少封面时，按歌手和专辑／歌名联网匹配。封面缓存上限 32 MB。")
+                    .font(.caption).foregroundStyle(.secondary)
+                NavigationLink("均衡器与播放增益") { EqualizerView() }
+            }
             Section("Siri") {
                 Text("先连接服务器，然后说：Siri，用云音乐 AI 播放张学友的吻别。")
                 Text("Siri 音频接口由系统解析请求；服务器无法匹配或有多个版本时需要选择结果。")
                 Text("新应用与旧云音乐独立，需重新填写服务器。凭据保存在本机钥匙串。")
             }
-            Section("关于") { Text("云音乐 AI · 1.0\nSubsonic / OpenSubsonic 音乐播放器") }
+            Section("关于") { Text("云音乐 AI · 1.1\nSubsonic / OpenSubsonic 音乐播放器") }
         }.navigationTitle("设置").task { usage = await AudioCache.shared.usage() }
     }
 }

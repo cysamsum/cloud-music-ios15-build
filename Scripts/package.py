@@ -32,6 +32,7 @@ with zipfile.ZipFile(output) as z: assert z.testzip() is None
 version = subprocess.check_output(['xcodebuild', '-version'], text=True).strip()
 sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-version'], text=True).strip()
 report = {'display_name': info['CFBundleDisplayName'], 'bundle_id': info['CFBundleIdentifier'],
+          'version': info['CFBundleShortVersionString'], 'build': info['CFBundleVersion'],
           'minimum_ios': info['MinimumOSVersion'], 'xcode': version, 'sdk': sdk,
           'sha256': hashlib.sha256(output.read_bytes()).hexdigest(), 'size': output.stat().st_size,
           'app_intents_metadata': [p.relative_to(app).as_posix() for p in metadata],

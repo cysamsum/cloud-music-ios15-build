@@ -95,6 +95,7 @@ final class LyricsBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     var picking = ""
     var importKey = ""
     var ready = false
+    var embedded = false
     var closed: () -> Void = {}
     private let worker = DispatchQueue(label: "app.cloudmusic.lyrics", qos: .utility)
     private var folder: URL {
@@ -125,9 +126,22 @@ final class LyricsBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     func snapshot() {
         guard let t = MusicPlayer.shared.current else { return }
         let p = MusicPlayer.shared
-        call("update", ["title": t.title, "artist": t.artist, "album": t.album, "duration": t.duration, "elapsed": p.elapsed, "playing": p.playing] as [String: Any])
+        let query=MusicQuery(t)
+        call("update", ["title": t.title, "artist": t.artist, "album": t.album,"queryTitle":query.title,"queryArtist":query.artist, "duration": p.duration, "elapsed": p.elapsed, "playing": p.playing] as [String: Any])
     }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { ready = true; sendPlugins(); call("restoreCache", cache); snapshot() }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        ready = true
+        if embedded { webView.evaluateJavaScript("document.body.classList.add('embedded')",completionHandler:nil) }
+        #if DEBUG
+        if IntegrationFixture.enabled,let track=MusicPlayer.shared.current {
+            let value:[String:Any]=["title":track.title,"artist":track.artist,"album":track.album,"duration":MusicPlayer.shared.duration]
+            let fixture:[String:Any]=["text":"[00:00.00]这是一条同步歌词\n[00:00.50]歌词跟随歌曲进度\n[00:01.25]支持导入 LRC 与 JS 接口","source":"界面测试样本","offset":0,"savedAt":Date().timeIntervalSince1970*1000]
+            webView.evaluateJavaScript("window.AVSubLyrics.restoreCache({[window.LyricsCore.trackKey("+LyricsNetwork.json(value)+")]:"+LyricsNetwork.json(fixture)+"})",completionHandler:nil)
+            sendPlugins(); snapshot(); return
+        }
+        #endif
+        sendPlugins(); call("restoreCache", cache); snapshot()
+    }
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         decisionHandler(navigationAction.request.url?.isFileURL == true ? .allow : .cancel)
     }
@@ -197,19 +211,27 @@ struct LyricsView: View {
     @ObservedObject private var player = MusicPlayer.shared
     @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
-    var body: some View { LyricsWebView(active: phase == .active, revision: player.elapsed, close: { dismiss() }).ignoresSafeArea(edges: .bottom) }
+    var body: some View { LyricsWebView(active: phase == .active, revision: player.elapsed, close: { dismiss() },trackID:player.current?.key ?? "").ignoresSafeArea(edges: .bottom) }
+}
+struct LyricsPanel: View {
+    @ObservedObject private var player=MusicPlayer.shared
+    @Environment(\.scenePhase) private var phase
+    var close:()->Void
+    var body:some View { LyricsWebView(active:phase == .active,revision:player.elapsed,close:close,embedded:true,trackID:(player.current?.key ?? "")+"|\(player.duration)|\(player.playing)") }
 }
 struct LyricsWebView: UIViewRepresentable {
     var active: Bool
     var revision: Double
     var close: () -> Void
+    var embedded=false
+    var trackID=""
     func makeCoordinator() -> LyricsBridge { LyricsBridge() }
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(context.coordinator, name: "avsubLyrics")
         let web = WKWebView(frame: .zero, configuration: config)
-        web.navigationDelegate = context.coordinator; context.coordinator.web = web; context.coordinator.closed = close
+        web.navigationDelegate = context.coordinator; context.coordinator.web = web; context.coordinator.closed = close; context.coordinator.embedded=embedded
         if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Lyrics") { web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent()) }
         return web
     }

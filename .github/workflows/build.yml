@@ -43,6 +43,11 @@ jobs:
           xcodebuild -project CloudMusicAI.xcodeproj -scheme CloudMusicAI -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' -derivedDataPath build/Simulator -resultBundlePath build/CoreTests.xcresult CODE_SIGNING_ALLOWED=NO CLOUD_MUSIC_BUNDLE_ID="$CLOUD_MUSIC_BUNDLE_ID" SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG $SIRI_FLAGS" test 2>&1 | tee build-tests.log
       - name: Package unsigned IPA and audit App Intents metadata
         run: python3 Scripts/package.py
+      - name: Check player, lyrics and equalizer UI
+        run: |
+          set -o pipefail
+          xcodebuild -project CloudMusicAI.xcodeproj -scheme IntentIntegration -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' -derivedDataPath build/Simulator -resultBundlePath build/Preview.xcresult -parallel-testing-enabled NO -only-testing:IntentTests/PreviewTests CODE_SIGNING_ALLOWED=NO CLOUD_MUSIC_BUNDLE_ID="$CLOUD_MUSIC_BUNDLE_ID" SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG $SIRI_FLAGS" test 2>&1 | tee build-preview.log
+          xcrun xcresulttool export attachments --path build/Preview.xcresult --output-path build/screenshots
       - name: Upload IPA and validation evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -52,6 +57,9 @@ jobs:
             build/CloudMusicAI-unsigned.ipa
             build/package-audit.json
             build/CoreTests.xcresult
+            build/Preview.xcresult
+            build/screenshots
             build-device.log
             build-tests.log
+            build-preview.log
           retention-days: 7
