@@ -5,12 +5,15 @@ import SiriEvaluations
 import AppIntentsTesting
 import XCTest
 
+private final class EvaluationBundle: NSObject {}
+private let musicAppBundleID = Bundle(for: EvaluationBundle.self).object(forInfoDictionaryKey: "MusicAppBundleIdentifier") as! String
+
 struct MusicEvaluation: Evaluation {
     let name: String
     let dataset: SiriScenarioLoader
     func subject(from sample: SiriScenario) async throws -> SiriScenarioSubject {
         await MainActor.run {
-            let app = XCUIApplication(bundleIdentifier: "app.cloudmusic.siri")
+            let app = XCUIApplication(bundleIdentifier: musicAppBundleID)
             app.launchArguments = ["--integration-tests"]
             app.launch()
         }
@@ -22,7 +25,7 @@ struct MusicEvaluation: Evaluation {
 
 @available(iOS 27.3, *)
 struct MusicSiriEvaluations {
-    static var definitions: IntentDefinitions { IntentDefinitions(bundleIdentifier: "app.cloudmusic.siri") }
+    static var definitions: IntentDefinitions { IntentDefinitions(bundleIdentifier: musicAppBundleID) }
     @Test(.evaluates(MusicEvaluation(name: "Siri 音频点播", dataset: SiriScenarioLoader {
         SiriScenario {
             UserTurn("用云音乐 AI 播放张学友的吻别") {

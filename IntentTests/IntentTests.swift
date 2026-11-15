@@ -9,7 +9,8 @@ final class IntentTests: XCTestCase {
             app.launchArguments = ["--integration-tests"]
             app.launch()
         }
-        definitions = IntentDefinitions(bundleIdentifier: "app.cloudmusic.siri")
+        let appID = try XCTUnwrap(Bundle(for: Self.self).object(forInfoDictionaryKey: "MusicAppBundleIdentifier") as? String)
+        definitions = IntentDefinitions(bundleIdentifier: appID)
     }
     func testTraditionalSongEntityLookup() async throws {
         let songs = try await definitions.entities["SongEntity"].entities(matching: "张学友")

@@ -2,14 +2,18 @@
 from pathlib import Path
 import hashlib
 import json
+import os
 import plistlib
+import re
 import subprocess
 import zipfile
 
 root = Path(__file__).resolve().parents[1]
 app = root / 'build/Device/Build/Products/Release-iphoneos/CloudMusicAI.app'
 info = plistlib.loads((app / 'Info.plist').read_bytes())
-assert info['CFBundleIdentifier'] == 'app.cloudmusic.siri'
+expected_id = os.environ.get('CLOUD_MUSIC_BUNDLE_ID', 'app.cloudmusic.siri')
+assert re.fullmatch(r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+', expected_id), 'Invalid bundle identifier'
+assert info['CFBundleIdentifier'] == expected_id
 assert info['CFBundleDisplayName'] == '云音乐 AI'
 assert 'audio' in info['UIBackgroundModes']
 metadata = [p for p in app.rglob('*') if p.is_file() and '.appintents' in str(p)]

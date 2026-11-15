@@ -1,5 +1,12 @@
 name: Compile App Intents integration tests
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: Bundle identifier used by the application and its integration tests
+        required: true
+        default: app.cloudmusic.siri
+        type: string
 permissions:
   contents: read
 jobs:
@@ -8,8 +15,11 @@ jobs:
     timeout-minutes: 15
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      CLOUD_MUSIC_BUNDLE_ID: ${{ inputs.bundle_id }}
     steps:
       - uses: actions/checkout@v4
+      - name: Validate bundle identifier
+        run: python3 -c 'import os,re; assert re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", os.environ["CLOUD_MUSIC_BUNDLE_ID"])'
       - name: Generate project
         run: |
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
@@ -17,7 +27,7 @@ jobs:
       - name: Compile device integration runner without signing or executing
         run: |
           set -o pipefail
-          xcodebuild -project CloudMusicAI.xcodeproj -scheme IntentIntegration -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/Integration CODE_SIGNING_ALLOWED=NO build-for-testing 2>&1 | tee integration-build.log
+          xcodebuild -project CloudMusicAI.xcodeproj -scheme IntentIntegration -configuration Debug -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/Integration CODE_SIGNING_ALLOWED=NO CLOUD_MUSIC_BUNDLE_ID="$CLOUD_MUSIC_BUNDLE_ID" build-for-testing 2>&1 | tee integration-build.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

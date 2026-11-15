@@ -1,7 +1,8 @@
 # 云音乐 AI
 
 为 iPhone 16 Plus / iOS 27.3 重新实现的独立 Subsonic 音乐播放器。
-应用标识 `app.cloudmusic.siri`，与旧 AVSub/云音乐的数据容器独立。
+默认应用标识 `app.cloudmusic.siri`，与旧 AVSub/云音乐的数据容器独立。
+固定证书兼容构建可在工作流传入 `bundle_id`，应用、动作元数据和测试目标一起重新编译。
 
 已实现首版：服务器曲库、播放队列、后台播放、锁屏控制、限额下载缓存、
 播放列表、电台、播客、歌词与可导入 JS 接口，以及 Siri 音频搜索和播放。
@@ -16,8 +17,11 @@ Promise 结果、UTF-8 和 MD5 桥接。跨进程 App Intents 测试 runner 另�
 GitHub Actions 只编译。开发者证书、密码、服务器账号不上传 GitHub；
 生成的 IPA 交给本地 SignTools，以 Development profile 签名后安装。
 
-当前 SignTools 的现有 Development profile 不允许新标识 `app.cloudmusic.siri`，
-需要新增匹配的描述文件和该 iPhone 设备，保留原描述文件供原应用继续使用。
+2026-11-15 核对：当前 SignTools Development profile 仅允许 `com.ios.husk`。
+证书商不能增加标识，因此另外生成该固定标识兼容包，保留默认标识的未签名包。
+`com.ios.husk` 之前用于 MeloNX；若设备已安装同标识应用，兼容包会占用同一应用身份，
+不能作为第二个应用并存。签名完成不自动安装或覆盖现有应用。
+证书、描述文件和私钥仍只用于本地签名，不上传 GitHub。
 
 编译和验证记录：
 - https://github.com/gdsamsum/cloud-music-siri-ios/actions/runs/43709479191
