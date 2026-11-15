@@ -169,7 +169,8 @@ final class MusicPlayer: ObservableObject {
         EqualizerSettings.shared.apply()
         queue = tracks; index = selected; elapsed = 0; duration=track.duration; error = ""; localURL = local; artwork=nil
         let item=AVPlayerItem(url:url)
-        effectsStatus=CMInstallAudioEffects(item) ? "等待音频输出" : "音效初始化失败，保留原声播放"
+        effectsStatus=await PlaybackAudioEffects.attach(to:item,radio:track.kind=="radio") ? "等待音频输出" : "音效初始化失败，保留原声播放"
+        guard token==request else { throw CancellationError() }
         itemObserver=item.observe(\.status,options:[.new]) { [weak self] item,_ in
             Task { @MainActor in
                 guard let self,self.player.currentItem===item else { return }

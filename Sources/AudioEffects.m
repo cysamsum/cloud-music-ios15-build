@@ -74,7 +74,7 @@ static void tapProcess(MTAudioProcessingTapRef tap, CMItemCount requested, MTAud
     }
     if (s->identifier==atomic_load(&currentTap)) atomic_fetch_add(&processedFrames,(uint64_t)*framesOut);
 }
-BOOL CMInstallAudioEffects(AVPlayerItem *item) {
+static BOOL installTap(AVPlayerItem *item, CMPersistentTrackID trackID, BOOL mixed) {
     atomic_store(&globalStatus,0); atomic_store(&processedFrames,0);
     TapState *s=calloc(1,sizeof(*s)); if (!s) return NO;
     s->identifier=atomic_fetch_add(&currentTap,1)+1;
@@ -85,13 +85,16 @@ BOOL CMInstallAudioEffects(AVPlayerItem *item) {
     CMAudioFormatDescriptionRef preferred=NULL;
     CMAudioFormatDescriptionCreate(kCFAllocatorDefault,&f,0,NULL,0,NULL,NULL,&preferred);
     MTAudioProcessingTapRef tap=NULL;
-    OSStatus result=MTAudioProcessingTapCreateWithPreferredFormat(kCFAllocatorDefault,&callbacks,kMTAudioProcessingTapCreationFlag_PostEffects,preferred,&tap);
+    OSStatus result=mixed ? MTAudioProcessingTapCreateWithPreferredFormat(kCFAllocatorDefault,&callbacks,kMTAudioProcessingTapCreationFlag_PostEffects,preferred,&tap) :
+        MTAudioProcessingTapCreate(kCFAllocatorDefault,&callbacks,kMTAudioProcessingTapCreationFlag_PostEffects,&tap);
     if (preferred) CFRelease(preferred);
     if (result!=noErr || !tap) { free(s); atomic_store(&globalStatus,-1); return NO; }
     AVMutableAudioMixInputParameters *parameters=[AVMutableAudioMixInputParameters audioMixInputParameters];
-    parameters.trackID=AVAudioMixInputParametersTrackMixID;
+    parameters.trackID=trackID;
     parameters.audioTapProcessor=tap;
     AVMutableAudioMix *mix=[AVMutableAudioMix audioMix]; mix.inputParameters=@[parameters]; item.audioMix=mix;
     CFRelease(tap);
-    return YES;
+    return item.audioMix.inputParameters.firstObject.audioTapProcessor != NULL;
 }
+BOOL CMInstallAudioEffects(AVPlayerItem *item) { return installTap(item,AVAudioMixInputParametersTrackMixID,YES); }
+BOOL CMInstallTrackAudioEffects(AVPlayerItem *item,CMPersistentTrackID trackID) { return installTap(item,trackID,NO); }

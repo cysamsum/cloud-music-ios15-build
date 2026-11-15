@@ -90,7 +90,8 @@ final class PlaybackTests:XCTestCase {
         try XCTSkipIf(player.currentTime().seconds<=0.05 && baseline.status != .failed,"Headless simulator did not advance even without an audio tap; verify the live tap on the connected iPhone")
         player.pause()
         let item=AVPlayerItem(url:url)
-        XCTAssertTrue(CMInstallAudioEffects(item))
+        let attached=await PlaybackAudioEffects.attach(to:item,radio:false)
+        XCTAssertTrue(attached)
         player.replaceCurrentItem(with:item); player.play()
         for _ in 0..<120 {
             if CMGetAudioEffectsFrames()>0 { break }

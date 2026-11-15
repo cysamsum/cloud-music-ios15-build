@@ -10,6 +10,17 @@ enum PlaybackAudioSession {
     static func activate() throws { try configure(); try AVAudioSession.sharedInstance().setActive(true) }
 }
 
+enum PlaybackAudioEffects {
+    static func attach(to item:AVPlayerItem,radio:Bool) async -> Bool {
+        // Progressive songs have a real track ID. Use the established per-track tap,
+        // which also supports decoded PCM when the new whole-mix path is unavailable.
+        if !radio,let track=try? await item.asset.loadTracks(withMediaType:.audio).first {
+            return CMInstallTrackAudioEffects(item,track.trackID)
+        }
+        return CMInstallAudioEffects(item)
+    }
+}
+
 @MainActor
 final class EqualizerSettings: ObservableObject {
     static let shared = EqualizerSettings()
