@@ -1,0 +1,40 @@
+#if DEBUG
+import Foundation
+
+// Isolated in-process fixture, enabled only for a debug UI-test launch.
+// Never writes credentials or replaces any real server/library state.
+enum IntegrationFixture {
+    static var enabled: Bool { ProcessInfo.processInfo.arguments.contains("--integration-tests") }
+    static let song: [String: Any] = ["id": "fixture-kiss", "title": "吻別", "artist": "張學友", "album": "整合测试", "duration": 2]
+    static func api(_ method: String, _ params: [String: String]) throws -> [String: Any] {
+        switch method {
+        case "ping": return ["status": "ok"]
+        case "getSong": guard params["id"] == "fixture-kiss" else { throw MusicError("歌曲不存在") }; return ["song": song]
+        case "search3":
+            let q = MusicText.normal(params["query"] ?? "")
+            let found = ["吻别", "张学友", "张学友吻别"].contains(q)
+            return ["searchResult3": ["song": found ? [song] : []]]
+        case "getRandomSongs": return ["randomSongs": ["song": [song]]]
+        case "getStarred2": return ["starred2": ["song": [song]]]
+        case "getPlaylists": return ["playlists": ["playlist": [["id": "fixture-list", "name": "测试列表"]]]]
+        case "getPlaylist": return ["playlist": ["entry": [song]]]
+        default: throw MusicError("整合测试没有实现此服务器方法")
+        }
+    }
+    static func audio() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cloud-music-integration.wav")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            // Two seconds of silence makes intent execution testable without music.
+            let frames = 32_000, count = UInt32(frames * 2)
+            var data = Data()
+            func text(_ value: String) { data.append(contentsOf: value.utf8) }
+            func u32(_ value: UInt32) { var v = value.littleEndian; withUnsafeBytes(of: &v) { data.append(contentsOf: $0) } }
+            func u16(_ value: UInt16) { var v = value.littleEndian; withUnsafeBytes(of: &v) { data.append(contentsOf: $0) } }
+            text("RIFF"); u32(36 + count); text("WAVEfmt "); u32(16); u16(1); u16(1); u32(16_000); u32(32_000); u16(2); u16(16); text("data"); u32(count)
+            data.append(Data(repeating: 0, count: Int(count)))
+            try data.write(to: url, options: .atomic)
+        }
+        return url
+    }
+}
+#endif

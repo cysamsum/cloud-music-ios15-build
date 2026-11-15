@@ -1,0 +1,46 @@
+name: Build Cloud Music IPA
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode
+        shell: bash
+        run: |
+          if [ -d /Applications/Xcode_27.3_beta.app ]; then
+            echo 'DEVELOPER_DIR=/Applications/Xcode_27.3_beta.app/Contents/Developer' >> "$GITHUB_ENV"
+            echo 'SIRI_FLAGS=$(inherited) SIRI_AI_PREVIEW' >> "$GITHUB_ENV"
+          else
+            echo 'DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer' >> "$GITHUB_ENV"
+            echo 'SIRI_FLAGS=$(inherited)' >> "$GITHUB_ENV"
+          fi
+      - name: Generate Xcode project
+        run: |
+          brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen generate
+      - name: Build iPhone app
+        run: |
+          set -o pipefail
+          xcodebuild -project CloudMusicAI.xcodeproj -scheme CloudMusicAI -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/Device CODE_SIGNING_ALLOWED=NO SWIFT_ACTIVE_COMPILATION_CONDITIONS="$SIRI_FLAGS" build 2>&1 | tee build-device.log
+      - name: Run native core tests
+        run: |
+          set -o pipefail
+          xcodebuild -project CloudMusicAI.xcodeproj -scheme CloudMusicAI -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' -derivedDataPath build/Simulator -resultBundlePath build/CoreTests.xcresult CODE_SIGNING_ALLOWED=NO SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG $SIRI_FLAGS" test 2>&1 | tee build-tests.log
+      - name: Package unsigned IPA and audit App Intents metadata
+        run: python3 Scripts/package.py
+      - name: Upload IPA and validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: CloudMusicAI-iPhone
+          path: |
+            build/CloudMusicAI-unsigned.ipa
+            build/package-audit.json
+            build/CoreTests.xcresult
+            build-device.log
+            build-tests.log
+          retention-days: 7

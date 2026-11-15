@@ -125,6 +125,9 @@ struct Library {
     var server: Server
     init(server: Server = Credentials.load()) { self.server = server }
     func api(_ method: String, _ params: [String: String] = [:]) async throws -> [String: Any] {
+        #if DEBUG
+        if IntegrationFixture.enabled { return try IntegrationFixture.api(method, params) }
+        #endif
         let data = try await HTTPClient.shared.data(server.url(method, params))
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let r = root["subsonic-response"] as? [String: Any] else { throw MusicError("服务器没有返回 Subsonic 数据") }
@@ -193,6 +196,9 @@ struct Library {
         }
     }
     func stream(_ track: Track) throws -> URL {
+        #if DEBUG
+        if IntegrationFixture.enabled { return try IntegrationFixture.audio() }
+        #endif
         if let value = track.directURL, let url = URL(string: value), ["http", "https"].contains(url.scheme ?? "") { return url }
         guard !track.streamID.isEmpty else { throw MusicError("音频尚未在服务器准备完成") }
         return try server.url("stream", ["id": track.streamID, "format": "mp3", "maxBitRate": "320"])

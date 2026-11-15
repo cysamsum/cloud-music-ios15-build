@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; img-src 'none'; base-uri 'none'; form-action 'none'">
+<title>歌词 · 云音乐 AI</title>
+<link rel="stylesheet" href="lyrics.css">
+<body>
+<header>
+  <div class="eyebrow">云音乐 AI <span>歌词</span></div>
+  <div class="header-actions"><button id="managePlugins" class="subtle">JS 接口</button><button id="close" class="subtle">完成</button></div>
+</header>
+<main>
+  <section class="song" aria-label="当前歌曲">
+    <h1 id="title">等待播放</h1><p id="artist">播放一首歌曲后，自动查找歌词</p>
+    <div class="tags"><span id="source">尚未载入</span><span id="timing">自动同步</span></div>
+  </section>
+  <div class="toolbar">
+    <button id="search">重新匹配</button><button id="manual">手动搜索</button><button id="import">导入 LRC</button>
+  </div>
+  <p id="status" role="status" aria-live="polite">歌词来自 LRCLIB；导入的文件保存在本机。</p>
+  <section id="scroll" aria-label="歌词" tabindex="0"><div id="lyrics"><p class="empty">让音乐响起<br><span>歌词会跟随播放进度滚动</span></p></div></section>
+  <button id="follow" hidden>回到当前歌词</button>
+  <section class="adjust" aria-label="歌词同步调整">
+    <button id="earlier" aria-label="歌词提前半秒">提前 0.5 秒</button><button id="offset">偏移 0 秒 · 重置</button><button id="later" aria-label="歌词延后半秒">延后 0.5 秒</button>
+  </section>
+  <footer>
+    <span id="time">0:00 / 0:00</span><div class="transport"><button id="previous" aria-label="上一首">上一首</button><button id="playPause">播放</button><button id="next" aria-label="下一首">下一首</button></div>
+  </footer>
+</main>
+<dialog id="chooser">
+  <div class="dialog-head"><h2>查找歌词</h2><button id="dismiss" class="subtle">关闭</button></div>
+  <form id="searchForm"><label>歌名<input id="queryTitle" required autocomplete="off"></label><label>歌手<input id="queryArtist" autocomplete="off"></label><label>歌词来源<select id="querySource"><option value="all">全部来源</option><option value="kugou">酷狗</option><option value="netease">网易云</option><option value="qqmusic">QQ 音乐</option><option value="minilyrics">MiniLyrics</option><option value="lrclib">LRCLIB</option></select></label><button type="submit" id="find">搜索</button></form>
+  <p id="resultsStatus" role="status"></p><div id="results"></div>
+</dialog>
+<dialog id="pluginManager">
+  <div class="dialog-head"><h2>JS 歌词接口</h2><button id="dismissPlugins" class="subtle">关闭</button></div>
+  <p id="pluginCount"></p><button id="importPlugin">导入 JS 文件</button>
+  <p id="pluginStatus" role="status">选择符合 AVSub 接口的 .js 文件；插件只获得歌词网络请求能力。</p>
+  <div id="pluginList"></div>
+</dialog>
+<script src="music-text.js"></script><script src="lyrics-core.js"></script><script src="providers.js"></script><script src="lyrics.js"></script>
+</body></html>
