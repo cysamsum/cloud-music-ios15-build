@@ -92,6 +92,7 @@ final class MusicPlayer: ObservableObject {
     @Published var buffering = false
     @Published var duration: Double = 0
     @Published var effectsStatus = "播放后显示音效状态"
+    @Published var presentationRequest=0
     @Published var error = ""
     @Published var repeatQueue = false
     @Published var shuffle = false
@@ -179,7 +180,7 @@ final class MusicPlayer: ObservableObject {
             }
         }
         player.replaceCurrentItem(with: item)
-        player.play(); playing = true; updateNowPlaying(); saveQueue()
+        player.play(); playing = true; presentationRequest += 1; updateNowPlaying(); saveQueue()
         artworkTask?.cancel()
         artworkTask=Task {
             let result=await ArtworkStore.shared.load(track,server:server,online:UserDefaults.standard.object(forKey:"autoAlbumCover") as? Bool ?? true)

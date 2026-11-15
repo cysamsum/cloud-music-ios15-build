@@ -48,7 +48,7 @@ static void tapProcess(MTAudioProcessingTapRef tap, CMItemCount requested, MTAud
     TapState *s=MTAudioProcessingTapGetStorage(tap);
     if (!s->supported || !s->dsp || *framesOut<=0) return;
     unsigned revision=atomic_load(&globalRevision);
-    if (revision!=s->revision || (flags & kMTAudioProcessingTapFlag_StartOfStream)) {
+    if (revision!=s->revision || ((flags|*flagsOut) & kMTAudioProcessingTapFlag_StartOfStream)) {
         float values[10]; for (int i=0;i<10;i++) values[i]=atomic_load(&globalBands[i]);
         CMEQConfigure(s->dsp,atomic_load(&globalEnabled),values,atomic_load(&globalGain)); s->revision=revision;
     }

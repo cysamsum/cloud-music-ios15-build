@@ -23,10 +23,10 @@ struct RootView: View {
             shell { LibraryView(title: "电台", section: "radio") }.tabItem { Label("电台", systemImage: "radio") }
             shell {
                 List {
-                    Section("收听") { NavigationLink("播客",systemImage:"mic") { LibraryView(title:"播客",section:"podcasts") } }
+                    Section("收听") { NavigationLink { LibraryView(title:"播客",section:"podcasts") } label: { Label("播客",systemImage:"mic") } }
                     Section("音乐设置") {
-                        NavigationLink("均衡器与增益",systemImage:"slider.horizontal.3") { EqualizerView() }
-                        NavigationLink("服务器与缓存",systemImage:"gearshape") { SettingsView(onChange:{serverRevision += 1}) }
+                        NavigationLink { EqualizerView() } label: { Label("均衡器与增益",systemImage:"slider.horizontal.3") }
+                        NavigationLink { SettingsView(onChange:{serverRevision += 1}) } label: { Label("服务器与缓存",systemImage:"gearshape") }
                     }
                     Section { Text("云音乐 AI · 1.1").foregroundStyle(.secondary) }
                 }.navigationTitle("更多")
@@ -34,7 +34,7 @@ struct RootView: View {
         }
         .id(serverRevision)
         .tint(.mint)
-        .onChange(of:player.current?.key) { _,key in if key != nil && phase == .active { showPlayer=true } }
+        .onChange(of:player.presentationRequest) { _,_ in if player.current != nil && phase == .active { showPlayer=true } }
         .fullScreenCover(isPresented: $showPlayer) { NavigationStack { NowPlayingView() }.tint(.mint) }
         .task {
             #if DEBUG
