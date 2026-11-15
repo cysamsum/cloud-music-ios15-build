@@ -76,12 +76,23 @@ final class PlaybackTests:XCTestCase {
     }
     @MainActor func testAVPlayerStartsAndAudioTapActuallyProcessesFrames() async throws {
         try PlaybackAudioSession.activate()
-        let item=AVPlayerItem(url:try IntegrationFixture.audio())
-        XCTAssertTrue(CMInstallAudioEffects(item))
-        let player=AVPlayer(playerItem:item)
+        let url=try IntegrationFixture.audio()
+        let baseline=AVPlayerItem(url:url),player=AVPlayer()
         defer { player.pause(); try? AVAudioSession.sharedInstance().setActive(false) }
+        player.replaceCurrentItem(with:baseline)
         player.play()
         for _ in 0..<80 {
+            if player.currentTime().seconds>0.05 || baseline.status == .failed { break }
+            try await Task.sleep(for:.milliseconds(100))
+        }
+        print("AudioBaseline: status=\(baseline.status.rawValue) time=\(player.currentTime().seconds) control=\(player.timeControlStatus.rawValue) error=\(String(describing:baseline.error))")
+        XCTAssertNotEqual(baseline.status,.failed,"The fixture must decode before checking an audio-output limitation")
+        try XCTSkipIf(player.currentTime().seconds<=0.05 && baseline.status != .failed,"Headless simulator did not advance even without an audio tap; verify the live tap on the connected iPhone")
+        player.pause()
+        let item=AVPlayerItem(url:url)
+        XCTAssertTrue(CMInstallAudioEffects(item))
+        player.replaceCurrentItem(with:item); player.play()
+        for _ in 0..<120 {
             if CMGetAudioEffectsFrames()>0 { break }
             if item.status == .failed { XCTFail("AVPlayer failed: \(String(describing:item.error))"); break }
             try await Task.sleep(for:.milliseconds(100))

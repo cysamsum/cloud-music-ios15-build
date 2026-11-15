@@ -43,6 +43,17 @@ struct RootView: View {
                 player.pause(); player.seek(0.6); showPlayer=true
             }
             #endif
+            // A developer launch can exercise the production player with this device's
+            // existing credentials. Never prints server URLs, account names or songs.
+            if let mode=ProcessInfo.processInfo.environment["CLOUDMUSIC_PLAYBACK_CHECK"] {
+                do {
+                    if mode=="radio",let station=try await Library().items("radio").first {
+                        let (_,tracks)=try await Library().children(station); try await player.play(tracks)
+                    } else if mode=="song" { try await player.restoreOrPlay() }
+                    try await Task.sleep(for:.seconds(8))
+                    NSLog("CloudMusicPlaybackCheck %@",LyricsNetwork.json(player.diagnosticSnapshot()))
+                } catch { NSLog("CloudMusicPlaybackCheck %@",MusicPlayer.failure(error,stage:"检查失败")) }
+            }
         }
     }
     private func shell<Content:View>(@ViewBuilder content:()->Content) -> some View {

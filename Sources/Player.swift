@@ -246,6 +246,11 @@ final class MusicPlayer: ObservableObject {
         // NSError descriptions may contain authenticated stream URLs. Display the code only.
         return "\(stage)（\(ns.domain) \(ns.code)）。请检查网络、音频格式或服务器转码。"
     }
+    func diagnosticSnapshot() -> [String:Any] {
+        ["item_status":player.currentItem?.status.rawValue ?? -1,"time_control":player.timeControlStatus.rawValue,
+         "elapsed":elapsed,"duration":duration,"playing":playing,"kind":current?.kind ?? "none",
+         "tap_status":CMGetAudioEffectsStatus(),"tap_frames":CMGetAudioEffectsFrames(),"error":error]
+    }
 }
 
 enum IntegrationFixtureGuard {

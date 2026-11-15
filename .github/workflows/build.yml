@@ -34,16 +34,18 @@ jobs:
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate
       - name: Build iPhone app
+        id: device
         run: |
           set -o pipefail
           xcodebuild -project CloudMusicAI.xcodeproj -scheme CloudMusicAI -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/Device CODE_SIGNING_ALLOWED=NO CLOUD_MUSIC_BUNDLE_ID="$CLOUD_MUSIC_BUNDLE_ID" SWIFT_ACTIVE_COMPILATION_CONDITIONS="$SIRI_FLAGS" build 2>&1 | tee build-device.log
+      - name: Package unsigned IPA and audit App Intents metadata
+        run: python3 Scripts/package.py
       - name: Run native core tests
         run: |
           set -o pipefail
           xcodebuild -project CloudMusicAI.xcodeproj -scheme CloudMusicAI -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' -derivedDataPath build/Simulator -resultBundlePath build/CoreTests.xcresult CODE_SIGNING_ALLOWED=NO CLOUD_MUSIC_BUNDLE_ID="$CLOUD_MUSIC_BUNDLE_ID" SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG $SIRI_FLAGS" test 2>&1 | tee build-tests.log
-      - name: Package unsigned IPA and audit App Intents metadata
-        run: python3 Scripts/package.py
       - name: Check player, lyrics and equalizer UI
+        if: always() && steps.device.outcome == 'success'
         run: |
           set -o pipefail
           xcodebuild -project CloudMusicAI.xcodeproj -scheme IntentIntegration -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' -derivedDataPath build/Simulator -resultBundlePath build/Preview.xcresult -parallel-testing-enabled NO -only-testing:IntentTests/PreviewTests CODE_SIGNING_ALLOWED=NO CLOUD_MUSIC_BUNDLE_ID="$CLOUD_MUSIC_BUNDLE_ID" SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG $SIRI_FLAGS" test 2>&1 | tee build-preview.log
