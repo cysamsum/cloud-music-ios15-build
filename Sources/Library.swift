@@ -66,6 +66,7 @@ struct Track: Identifiable, Codable, Equatable, Hashable {
     var id: String
     var title: String
     var artist: String
+    var artistID: String?
     var album: String
     var duration: Double
     var cover: String
@@ -76,6 +77,7 @@ struct Track: Identifiable, Codable, Equatable, Hashable {
         id = j["id"] as? String ?? ""
         title = j["title"] as? String ?? j["name"] as? String ?? "未命名"
         artist = j["artist"] as? String ?? ""
+        artistID = j["artistId"] as? String
         album = j["album"] as? String ?? ""
         duration = (j["duration"] as? NSNumber)?.doubleValue ?? 0
         cover = j["coverArt"] as? String ?? ""

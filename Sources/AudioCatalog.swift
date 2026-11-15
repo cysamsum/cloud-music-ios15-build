@@ -21,6 +21,7 @@ struct AudioRequestText {
     let query:String
     let artist:String
     let collection:Bool
+    var prefersPlaylist:Bool { query.range(of:#"(?:列表|歌单|歌單)$"#,options:.regularExpression) != nil }
     init(_ value:String) {
         var q=value.trimmingCharacters(in:.whitespacesAndNewlines)
         q=q.replacingOccurrences(of:#"^(?:请|請|帮我|幫我)?\s*(?:(?:用|在)云音乐\s*(?:AI)?\s*)?(?:播放|听|聽)\s*"#,with:"",options:[.regularExpression,.caseInsensitive])
@@ -29,6 +30,18 @@ struct AudioRequestText {
         let stripped=q.replacingOccurrences(of:pattern,with:"",options:.regularExpression).trimmingCharacters(in:.whitespacesAndNewlines)
         collection=stripped != q && !stripped.isEmpty
         artist=collection ? stripped:q
+    }
+}
+
+enum ArtistPlaylist {
+    static let prefix="cloudmusic:artist-list:"
+    static func entity(_ artist:CatalogArtist) -> PlaylistEntity {
+        PlaylistEntity(id:prefix+Data(artist.id.utf8).base64EncodedString(),title:artist.name+"的歌曲列表")
+    }
+    static func artistID(_ id:String) -> String? {
+        guard id.hasPrefix(prefix),let data=Data(base64Encoded:String(id.dropFirst(prefix.count))),
+              let value=String(data:data,encoding:.utf8),!value.isEmpty,value.count<=1000 else { return nil }
+        return value
     }
 }
 
@@ -81,7 +94,7 @@ extension Library {
                 for try await (index,songs) in group { values[index]=songs }
                 return batch.indices.flatMap { values[$0] ?? [] }
             }
-            for track in fetched where CatalogArtist.matches(track,name) && seen.insert(track.key).inserted { tracks.append(track) }
+            for track in fetched where (track.artistID==id || CatalogArtist.matches(track,name)) && seen.insert(track.key).inserted { tracks.append(track) }
         }
         if tracks.isEmpty { return try await artistSongs(named:name) }
         return tracks
@@ -97,7 +110,7 @@ extension Library {
                 let page=songs.map(\.key)
                 // Some older servers ignore songOffset. Do not spin forever or
                 // append duplicate pages on those servers.
-                if !page.isEmpty && page==previousPage { break }
+                if !page.isEmpty && page==previousPage { throw MusicError("服务器没有正确返回歌曲分页，请选择服务器上已保存的播放列表") }
                 previousPage=page
                 for song in songs where CatalogArtist.matches(song,name) && seen.insert(song.key).inserted { result.append(song) }
                 if songs.count<100 { break }
@@ -123,7 +136,9 @@ enum AudioCatalog {
         let exactLists=lists.filter { MusicText.normal($0.title)==q }
         if !exactLists.isEmpty { return exactLists.map { .playlist(PlaylistEntity(id:$0.id,title:$0.title)) } }
         let artists=try await library.artists(request.artist).filter { MusicText.normal($0.name)==MusicText.normal(request.artist) }
-        if !artists.isEmpty { return artists.map { .artist(ArtistEntity(id:$0.id,name:$0.name)) } }
+        if !artists.isEmpty {
+            return request.prefersPlaylist ? artists.map { .playlist(ArtistPlaylist.entity($0)) } : artists.map { .artist(ArtistEntity(id:$0.id,name:$0.name)) }
+        }
         let songs=try await library.search(request.query)
         let stations=((try? await library.items("radio")) ?? []).filter { MusicText.normal($0.title).contains(q) || q.contains(MusicText.normal($0.title)) }
         let matchingLists=lists.filter { MusicText.normal($0.title).contains(q) }
@@ -134,7 +149,9 @@ enum AudioCatalog {
         case .song(let song): return [try await library.song(song.id)]
         case .artist(let artist): return try await library.artistSongs(artist.id)
         case .album(let album): return try await library.tracksForAlbum(album.id)
-        case .playlist(let list): return try await library.playlist(list.id)
+        case .playlist(let list):
+            if let id=ArtistPlaylist.artistID(list.id) { return try await library.artistSongs(id) }
+            return try await library.playlist(list.id)
         case .liveRadioStation(let station): return try await library.children(LibraryItem(id:station.id,title:station.title,kind:"radio")).1
         }
     }

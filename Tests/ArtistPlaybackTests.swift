@@ -29,11 +29,21 @@ final class ArtistPlaybackTests:XCTestCase {
         }
     }
     func testArtistPhrasesAndBareNamesCreateArtistEntities() async throws {
-        for q in ["张学友","張學友的列表","播放张学友的歌","张学友的歌曲列表"] {
+        for q in ["张学友","播放張學友","播放张学友的歌","张学友的全部歌曲"] {
             let values=try await AudioCatalog.resolve(q,library:library())
             XCTAssertEqual(values.count,1,q)
             guard case .artist(let artist)=try XCTUnwrap(values.first) else { return XCTFail("Expected artist for \(q)") }
             XCTAssertEqual(artist.id,"artist1")
+        }
+    }
+    func testArtistListRequestCreatesPlayableVirtualPlaylist() async throws {
+        let lib=library()
+        for q in ["張學友的列表","张学友的歌曲列表"] {
+            let values=try await AudioCatalog.resolve(q,library:lib)
+            guard case .playlist(let list)=try XCTUnwrap(values.first) else { return XCTFail("Expected artist playlist for \(q)") }
+            XCTAssertEqual(ArtistPlaylist.artistID(list.id),"artist1")
+            let tracks=try await AudioCatalog.tracks(for:values[0],library:lib)
+            XCTAssertEqual(tracks.map(\.id),["s1","s2"])
         }
     }
     func testArtistExpandsAlbumsInOrderDeduplicatesAndExcludesOtherSingers() async throws {
@@ -42,7 +52,7 @@ final class ArtistPlaybackTests:XCTestCase {
     }
     func testFileBasedArtistCollectionLoadsBeyondFirstHundredSongs() async throws {
         let lib=library(index:false)
-        let values=try await AudioCatalog.resolve("张学友的列表",library:lib)
+        let values=try await AudioCatalog.resolve("张学友的歌",library:lib)
         guard case .artist(let artist)=try XCTUnwrap(values.first) else { return XCTFail("Expected inferred file-based artist") }
         XCTAssertEqual(MusicText.normal(CatalogArtist.decodeName(artist.id) ?? ""),"张学友")
         let tracks=try await AudioCatalog.tracks(for:.artist(artist),library:lib)
@@ -50,8 +60,10 @@ final class ArtistPlaybackTests:XCTestCase {
         XCTAssertEqual(tracks.last?.id,"file-104")
     }
     func testServerIgnoringPaginationDoesNotLoopOrDuplicateSongs() async throws {
-        let songs=try await library(index:false,ignoreOffset:true).artistSongs(named:"张学友")
-        XCTAssertEqual(songs.count,100)
+        do {
+            _=try await library(index:false,ignoreOffset:true).artistSongs(named:"张学友")
+            XCTFail("Do not silently truncate a singer's songs on a broken pagination endpoint")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("分页")) }
     }
     func testSpecificSongRequestDoesNotExpandIntoSingerCatalog() async throws {
         let lib=library(),values=try await AudioCatalog.resolve("张学友的吻别",library:lib)
@@ -69,5 +81,10 @@ final class ArtistPlaybackTests:XCTestCase {
         XCTAssertFalse(CatalogArtist.matches(Track(["title":"張學友的故事","artist":"其他歌手"]),"张学友"))
         XCTAssertTrue(CatalogArtist.matches(Track(["title":"合唱","artist":"張學友 / 陳慧嫻"]),"张学友"))
         XCTAssertEqual(AudioRequestText("Mariah Carey").artist,"Mariah Carey")
+    }
+    func testExistingSavedQueueWithoutArtistIDStillDecodes() throws {
+        let legacy=#"{"id":"s1","title":"吻別","artist":"張學友","album":"吻別","duration":240,"cover":"","streamID":"s1","kind":"song"}"#
+        let track=try JSONDecoder().decode(Track.self,from:Data(legacy.utf8))
+        XCTAssertEqual(track.id,"s1"); XCTAssertNil(track.artistID)
     }
 }

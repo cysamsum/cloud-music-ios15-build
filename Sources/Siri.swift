@@ -26,7 +26,8 @@ struct SongEntity: IndexedEntity {
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(title)", subtitle: "\(artistName)") }
     init(_ track: Track) {
         id = track.id; duration = track.duration
-        composerName = nil; internationalStandardRecordingCode = nil; album = nil; artists = []; composers = []
+        composerName = nil; internationalStandardRecordingCode = nil; album = nil
+        artists = track.artistID.map { [ArtistEntity(id:$0,name:track.artist)] } ?? []; composers = []
         title = track.title; artistName = track.artist; albumTitle = track.album
     }
 }
@@ -89,7 +90,18 @@ struct AlbumEntity {
         self.title = title; self.artistName = artistName
     }
 }
-struct AlbumQuery: EntityQuery {
+struct AlbumQuery: EntityStringQuery {
+    func entities(matching string:String) async throws -> [AlbumEntity] {
+        for query in Library().queryVariants(string) {
+            let r=try await Library().api("search3",["query":query,"albumCount":"50","artistCount":"0","songCount":"0"])
+            let values=Library.objects((r["searchResult3"] as? [String:Any])?["album"]).compactMap { value -> AlbumEntity? in
+                guard let id=value["id"] as? String,let title=value["name"] as? String else { return nil }
+                return AlbumEntity(id:id,title:title,artistName:value["artist"] as? String ?? "",songs:[])
+            }
+            if !values.isEmpty { return values }
+        }
+        return []
+    }
     func entities(for identifiers: [String]) async throws -> [AlbumEntity] {
         var values: [AlbumEntity] = []
         for id in identifiers.prefix(50) {
@@ -119,11 +131,23 @@ struct PlaylistEntity {
 }
 struct PlaylistQuery: EntityStringQuery {
     func suggestedEntities() async throws -> [PlaylistEntity] { try await Library().items("playlists").map { PlaylistEntity(id: $0.id, title: $0.title) } }
-    func entities(for identifiers: [String]) async throws -> [PlaylistEntity] { try await suggestedEntities().filter { identifiers.contains($0.id) } }
+    func entities(for identifiers: [String]) async throws -> [PlaylistEntity] {
+        var values:[PlaylistEntity]=[]
+        if identifiers.contains(where:{ArtistPlaylist.artistID($0)==nil}) { values=try await suggestedEntities().filter { identifiers.contains($0.id) } }
+        for id in identifiers.prefix(100) {
+            if let artistID=ArtistPlaylist.artistID(id) { values.append(ArtistPlaylist.entity(try await Library().artist(artistID))) }
+        }
+        return values
+    }
     func entities(matching string: String) async throws -> [PlaylistEntity] {
         let q = MusicText.normal(string)
         guard !q.isEmpty else { return [] }
-        return try await suggestedEntities().filter { MusicText.normal($0.title).contains(q) }
+        let lists=try await suggestedEntities().filter { MusicText.normal($0.title).contains(q) }
+        let exact=lists.filter { MusicText.normal($0.title)==q }
+        if !exact.isEmpty { return exact }
+        let name=AudioRequestText(string).artist
+        let artists=try await Library().artists(name).filter { MusicText.normal($0.name)==MusicText.normal(name) }
+        return artists.map(ArtistPlaylist.entity)+lists
     }
 }
 
