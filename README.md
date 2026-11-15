@@ -4,34 +4,30 @@
 默认应用标识 `app.cloudmusic.siri`，与旧 AVSub/云音乐的数据容器独立。
 固定证书兼容构建可在工作流传入 `bundle_id`，应用、动作元数据和测试目标一起重新编译。
 
-已实现首版：服务器曲库、播放队列、后台播放、锁屏控制、限额下载缓存、
-播放列表、电台、播客、歌词与可导入 JS 接口，以及 Siri 音频搜索和播放。
-包含 AppIntentsTesting 和 SiriEvaluations 工程目标。
+1.1.0 修复版保留曲库、播放列表、后台与锁屏控制、电台、播客、限额缓存和原生 Siri 动作，补上完整播放页、自动专辑封面、同步歌词、十段均衡器和独立播放增益。
 
-2026-11-15：GitHub Actions 的 Xcode 27.2 已完成 iPhone 版编译和 13 项
-原生核心测试（0 失败），生成未签名 IPA，已核对编译器生成的系统动作元数据。
-测试包含缓存淘汰和播放文件保护，以及原生 JavaScriptCore 内四个插件的注册、
-Promise 结果、UTF-8 和 MD5 桥接。跨进程 App Intents 测试 runner 另已编译通过，
-没有执行真机跨进程测试或 Siri Evaluations。
-默认标识包仍未签名；固定标识兼容包已在本地 SignTools 完成 Development 签名，
-macOS `codesign --verify --deep --strict` 通过，证书与描述文件匹配。
-固定标识重新构建同样通过 13 项核心测试，App Intents 测试 runner 编译通过。
-签名前后五个 App Intents 元数据文件逐字节一致，八个原生动作完整保留。
-尚未真机验证；云端编译和本地签名不代表 Siri 已在 iPhone 上识别或执行动作。
-GitHub Actions 只编译。开发者证书、密码、服务器账号不上传 GitHub；
-生成的 IPA 交给本地 SignTools，以 Development profile 签名后安装。
+歌曲统一向 Subsonic 请求 MP3 转码，设置中可选 64/96/128/192/256/320 kbps。
+FLAC、APE 等源文件由服务器解码；在线播放、音轨读取和下载缓存共用转码 URL。
+服务器须配置可用的 MP3 转码器；直播电台仍使用服务器提供的直播地址。
 
-2026-11-15 核对：当前 SignTools Development profile 仅允许 `com.ios.husk`。
-证书商不能增加标识，因此另外生成该固定标识兼容包，保留默认标识的未签名包。
-`com.ios.husk` 之前用于 MeloNX；若设备已安装同标识应用，兼容包会占用同一应用身份，
-不能作为第二个应用并存。签名完成不自动安装或覆盖现有应用。
-证书、描述文件和私钥仍只用于本地签名，不上传 GitHub。
+修复 v1.0 在真机复现的 `OSStatus -50`：播放音频会话不再显式设置不适用的
+`allowAirPlay` 选项。均衡器直接处理 AVPlayer 解码后的 PCM，普通歌曲使用实际
+音轨的音频处理 tap；直播使用系统混音 tap，直播均衡器效果尚待真机验证。
+平直预设可旁路，十个频段与独立增益均为 ±12 dB；设置会保留。
 
-编译和验证记录：
-- 固定标识包：https://github.com/gdsamsum/cloud-music-siri-ios/actions/runs/43716106884
-- 固定标识动作测试编译：https://github.com/gdsamsum/cloud-music-siri-ios/actions/runs/43716115008
-- https://github.com/gdsamsum/cloud-music-siri-ios/actions/runs/43709479191
-- https://github.com/gdsamsum/cloud-music-siri-ios/actions/runs/43709305091
+播放页可直接切换专辑封面和同步歌词。优先服务器封面，缺失时按专辑、歌手和
+歌曲匹配专辑图片；歌词保留四个 JS 接口、导入自定义 JS 和 LRC 的功能。
+繁体歌名只在查询时规范化，原始显示名称不改动。歌词进入后台停止定时刷新。
+封面和音频缓存分别限额，封面在线查询只在当前播放页触发。
+
+CI 会运行原生核心测试、生产播放器实际音频 tap 测试，以及封面、歌词、均衡器
+三个页面的 UI 检查并保存截图。模拟器测试不代替目标 iPhone 的歌曲、电台、
+歌词和 Siri 验证。1.1 修复包按用户要求先生成，再进行真机回归。
+
+本地 SignTools 的 Development profile 仅允许 `com.ios.husk`，固定标识构建会
+同时重新编译应用和动作元数据。当前手机该标识已是云音乐 AI；通过覆盖更新
+保留原有容器，不卸载应用。证书、私钥、描述文件和服务器账号不上传 GitHub。
+签名检查应包含 macOS 严格 codesign 验证、描述文件匹配和签名前后的动作元数据比较。
 
 ## 原生快捷指令动作
 

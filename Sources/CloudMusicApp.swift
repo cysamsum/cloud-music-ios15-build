@@ -225,13 +225,17 @@ struct NowPlayingView: View {
                                     .padding(.horizontal,8).padding(.top,14)
                                     .contextMenu { Button("重新匹配专辑封面") { coverRevision += 1 } }
                                 songInfo(t,compact:false)
-                                Button("查看同步歌词",systemImage:"quote.bubble") { display="lyrics" }.buttonStyle(.bordered).tint(.mint)
-                            }.frame(maxWidth:520).frame(maxWidth:.infinity).padding(.bottom,8)
-                        }
+                            }.frame(maxWidth:520).frame(maxWidth:.infinity).padding(.bottom,24)
+                        }.clipped()
                     }
                 }.padding(.horizontal,24).padding(.top,12)
             } else { ContentUnavailableView("未播放", systemImage: "music.note", description: Text("在曲库选择歌曲或使用 Siri 点播")) }
-        }.safeAreaInset(edge:.bottom,spacing:0) { if player.current != nil { transport.padding(.horizontal,28).padding(.vertical,12) } }
+        }.safeAreaInset(edge:.bottom,spacing:0) {
+            if player.current != nil {
+                transport.padding(.horizontal,28).padding(.vertical,12)
+                    .background(Color(red:0.025,green:0.06,blue:0.09))
+            }
+        }
         .navigationTitle(player.current?.kind=="radio" ? "直播电台":"正在播放").navigationBarTitleDisplayMode(.inline).preferredColorScheme(.dark)
         .toolbar {
             ToolbarItem(placement:.topBarLeading) { Button { dismiss() } label: { Image(systemName:"chevron.down") }.accessibilityLabel("收起播放器") }
