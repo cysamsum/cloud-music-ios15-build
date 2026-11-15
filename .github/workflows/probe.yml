@@ -1,0 +1,20 @@
+name: Check Apple build tools
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  tools:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - name: Inspect available Xcode and SDK versions
+        shell: bash
+        run: |
+          uname -m
+          sw_vers
+          ls -d /Applications/Xcode*.app
+          for app in /Applications/Xcode*.app; do
+            echo "$app"
+            DEVELOPER_DIR="$app/Contents/Developer" xcodebuild -version
+          done
+
