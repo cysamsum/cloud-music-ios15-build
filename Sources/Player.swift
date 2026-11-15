@@ -165,7 +165,11 @@ final class MusicPlayer: ObservableObject {
         if elapsed > 3 { seek(0); return }
         do { try await play(queue, at: max(0, index - 1)) } catch { self.error = error.localizedDescription }
     }
-    func resume() { guard current != nil else { return }; try? AVAudioSession.sharedInstance().setActive(true); player.play(); playing = true; updateNowPlaying() }
+    func resume() {
+        guard let t = current else { return }
+        if t.duration > 0 && elapsed >= t.duration - 1 { seek(0) }
+        try? AVAudioSession.sharedInstance().setActive(true); player.play(); playing = true; updateNowPlaying()
+    }
     func pause() { player.pause(); playing = false; updateNowPlaying(); saveQueue() }
     func stop() { token = UUID(); pause(); player.replaceCurrentItem(with: nil); localURL = nil; queue = []; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
     func toggle() { playing ? pause() : resume() }
@@ -183,7 +187,7 @@ final class MusicPlayer: ObservableObject {
         if current != nil { resume(); return }
         if let data = UserDefaults.standard.data(forKey: historyKey), let saved = try? JSONDecoder().decode(History.self, from: data), saved.tracks.indices.contains(saved.index) {
             try await play(saved.tracks, at: saved.index)
-            if current?.kind != "radio" { seek(saved.elapsed) }
+            if let t = current, t.kind != "radio" { seek(t.duration > 0 && saved.elapsed >= t.duration - 1 ? 0 : saved.elapsed) }
             return
         }
         let favorites = try await Library().favorites()

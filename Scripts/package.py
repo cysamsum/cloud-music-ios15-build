@@ -15,7 +15,7 @@ assert 'audio' in info['UIBackgroundModes']
 metadata = [p for p in app.rglob('*') if p.is_file() and '.appintents' in str(p)]
 assert metadata, 'Missing compiler-generated App Intents metadata'
 contents = b'\n'.join(p.read_bytes() for p in metadata)
-for value in [b'PlayAudioIntent', b'SongEntity', b'SearchMusicIntent']:
+for value in [b'PlayAudioIntent', b'SongEntity', b'SearchMusicIntent', b'RadioEntity', b'PlayRadioIntent', b'ResumeMusicIntent', b'PauseMusicIntent', b'NextMusicIntent', b'PreviousMusicIntent']:
     assert value in contents, f'Missing Siri definition: {value!r}'
 assert (app / 'Lyrics/music-text.js').is_file()
 assert (app / 'opencc-TSCharacters.txt').is_file()

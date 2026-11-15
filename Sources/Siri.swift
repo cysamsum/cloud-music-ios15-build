@@ -103,7 +103,7 @@ struct PlaylistEntity {
     var curatedForMe: Bool?
     var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(title)") }
     init(id: String, title: String) {
-        self.id = id; owner = nil; trackCount = 0; totalDuration = 0; createdByMe = nil; curatedForMe = nil; self.title = title
+        self.id = id; trackCount = 0; totalDuration = 0; createdByMe = nil; curatedForMe = nil; owner = nil; self.title = title
     }
 }
 struct PlaylistQuery: EntityStringQuery {

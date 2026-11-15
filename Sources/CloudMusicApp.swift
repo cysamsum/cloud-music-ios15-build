@@ -207,7 +207,7 @@ struct SettingsView: View {
                         do {
                             server.address = try Server.normalize(server.address)
                             _ = try await Library(server: server).api("ping")
-                            try Credentials.save(server); MusicPlayer.shared.stop(); status = "已连接曲库"; onChange()
+                            MusicPlayer.shared.stop(); try Credentials.save(server); status = "已连接曲库"; onChange()
                         } catch { status = error.localizedDescription }
                     }
                 }.disabled(busy)

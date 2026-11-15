@@ -143,9 +143,21 @@ struct Library {
         return Self.objects((r[key] as? [String: Any])?[child]).map { Track($0, kind: kind) }
     }
     func search(_ query: String) async throws -> [Track] {
-        let normalized = MusicText.simplify(query).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalized.isEmpty else { return [] }
-        return try await tracks("search3", "searchResult3", "song", ["query": normalized, "songCount": "100", "albumCount": "0", "artistCount": "0"])
+        let original = query.precomposedStringWithCompatibilityMapping.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !original.isEmpty else { return [] }
+        let traditional = original.applyingTransform(StringTransform("Simplified-Traditional"), reverse: false) ?? original
+        var queries: [String] = []
+        for value in [original, MusicText.simplify(original), traditional] where !queries.contains(value) { queries.append(value) }
+        for value in queries {
+            let result = try await tracks("search3", "searchResult3", "song", ["query": value, "songCount": "100", "albumCount": "0", "artistCount": "0"])
+            if !result.isEmpty { return result }
+        }
+        // Siri can supply “artist 的 title”. Retry only after an exact query fails.
+        if original.contains("的") {
+            let words = original.replacingOccurrences(of: "的", with: " ")
+            return try await tracks("search3", "searchResult3", "song", ["query": MusicText.simplify(words), "songCount": "100", "albumCount": "0", "artistCount": "0"])
+        }
+        return []
     }
     func song(_ id: String) async throws -> Track {
         let r = try await api("getSong", ["id": id])
