@@ -3,13 +3,65 @@
 为 iPhone 16 Plus / iOS 27.3 重新实现的独立 Subsonic 音乐播放器。
 应用标识 `app.cloudmusic.siri`，与旧 AVSub/云音乐的数据容器独立。
 
-开发中：服务器曲库、播放队列、后台播放、锁屏控制、限额下载缓存、
+已实现首版：服务器曲库、播放队列、后台播放、锁屏控制、限额下载缓存、
 播放列表、电台、播客、歌词与可导入 JS 接口，以及 Siri 音频搜索和播放。
 包含 AppIntentsTesting 和 SiriEvaluations 工程目标。
 
-尚未完成编译及真机验证；源码存在不表示已有可安装或已验证的 IPA。
+2026-11-15：GitHub Actions 的 Xcode 27.2 已完成 iPhone 版编译和 11 项
+原生核心测试（0 失败），生成未签名 IPA，已核对编译器生成的系统动作元数据。
+尚未签名或真机验证；云端编译不代表 Siri 已在 iPhone 上识别或执行动作。
 GitHub Actions 只编译。开发者证书、密码、服务器账号不上传 GitHub；
 生成的 IPA 交给本地 SignTools，以 Development profile 签名后安装。
+
+当前 SignTools 的现有 Development profile 不允许新标识 `app.cloudmusic.siri`，
+需要新增匹配的描述文件和该 iPhone 设备，保留原描述文件供原应用继续使用。
+
+## 原生快捷指令动作
+
+安装后先在应用中连接服务器，再打开快捷指令的“添加操作 → 云音乐 AI”：
+
+| 动作 | 参数 | 用途 |
+| --- | --- | --- |
+| 继续播放音乐 | 无 | 恢复本服务器的上次队列；首次从收藏或随机歌曲开始 |
+| 播放音乐 | 歌曲、列表或电台 | 系统音频动作，支持插入下一首或队列末尾 |
+| 播放电台 | 服务器电台 | 在捷径中预选电台，无需每次输入名称 |
+| 暂停播放 | 无 | 暂停当前播放器 |
+| 下一首 / 上一首 | 无 | 切换队列 |
+| 搜索音乐 | 歌名或歌手 | 从自己的服务器查找音频 |
+| 控制播放 | 操作枚举 | 继续、暂停、上一首、下一首 |
+
+元数据验证确认这些动作 `isDiscoverable=true` 且 `openAppWhenRun=false`。
+`ResumeMusicIntent` 无必填参数，`PlayRadioIntent.station` 使用电台实体查询，
+`AudioIntentValueQuery` 接收系统的 `MediaIntents.AudioSearch`。
+
+## 耳机连接后自动播放
+
+在 iPhone“快捷指令 → 自动化”中添加“蓝牙”触发器，选择耳机和“已连接”，
+选择“立即运行”，添加“云音乐 AI → 继续播放音乐”。也可以添加“播放电台”
+并预选服务器电台。先手动运行一次，以确认服务器连接与系统权限。
+应用不能代替用户创建个人自动化，也不通过后台轮询蓝牙状态触发播放。
+此流程尚待目标 iPhone 的实际验证。
+
+## Siri 和新整合测试的验证范围
+
+主版本使用系统的 `audio.song`、`audio.playlist`、`audio.liveRadioStation`、
+`audio.playAudio` schema 和 `MediaIntents.AudioSearch`。语音请求示例：
+“用云音乐 AI 播放张学友的吻别”“用云音乐 AI 播放香港电台”。
+服务器需要包含对应歌曲或配置的电台。
+
+当前 GitHub `xcode-27` 实际镜像最高 Xcode 27.2。`SiriEvaluations` 是 iOS 27.3
+新增测试框架，不会随普通播放器 IPA 提供一个可点击的系统测试入口。
+`SiriEvaluationTests/` 中有测试源码；还没有用 Xcode 27.3 编译或运行这些测试。
+`SIRI_AI_PREVIEW` 编译条件也未启用，因此 27.3 新增 `.tool` 自定义工具注解
+不在当前包中。现有音频 schema 和原生捷径动作已编译；二者的状态不能混为一谈。
+
+`IntentIntegration` scheme 提供跨进程动作测试，必须让应用和 UI 测试 runner
+由同一个 Development team 签名后，在兼容设备运行。其 Debug 测试用的是独立
+静音音频和曲库 fixture；Release 不包含 fixture，不改真实服务器账号或数据。
+
+工程由 `xcodegen generate` 生成。工作流 `Build Cloud Music IPA` 生成 IPA 和审计；
+Apple 开源示例的 schema 结构及许可证见 `Resources/Apple-LICENSE.txt`，
+繁简转换字典和许可证见 `Resources/opencc-*`。本仓库不包含原 AVSub 可执行文件。
 
 苹果依据：
 - https://developer.apple.com/documentation/mediaintents
