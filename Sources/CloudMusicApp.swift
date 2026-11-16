@@ -28,7 +28,7 @@ struct RootView: View {
                         NavigationLink { EqualizerView() } label: { Label("均衡器与增益",systemImage:"slider.horizontal.3") }
                         NavigationLink { SettingsView(onChange:{serverRevision += 1}) } label: { Label("服务器与缓存",systemImage:"gearshape") }
                     }
-                    Section { Text("云音乐 AI · 1.1.1").foregroundStyle(.secondary) }
+                    Section { Text("云音乐 AI · 1.2.0").foregroundStyle(.secondary) }
                 }.navigationTitle("更多")
             }.tabItem { Label("更多",systemImage:"ellipsis") }
         }
@@ -291,7 +291,8 @@ struct NowPlayingView: View {
 
 struct SettingsView: View {
     var onChange: () -> Void
-    @State private var server = Credentials.load()
+    @State private var configuration = Credentials.loadConfiguration()
+    @ObservedObject private var connection = ServerConnectionStatus.shared
     @State private var status = ""
     @State private var busy = false
     @State private var usage: Int64 = 0
@@ -300,19 +301,27 @@ struct SettingsView: View {
     @AppStorage("streamBitRate") private var streamBitRate=320
     var body: some View {
         Form {
-            Section("音乐服务器") {
-                TextField("https://服务器:端口", text: $server.address).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                TextField("用户名", text: $server.username).textInputAutocapitalization(.never).autocorrectionDisabled()
-                SecureField("密码", text: $server.password)
+            Section("音乐服务器 · 同一曲库的三个入口") {
+                TextField("主服务器地址", text: $configuration.primary.address).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("server.primary")
+                TextField("备用服务器 1 地址（可留空）", text: $configuration.backup1).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("server.backup1")
+                TextField("备用服务器 2 地址（可留空）", text: $configuration.backup2).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("server.backup2")
+                TextField("用户名（三个入口共用）", text: $configuration.primary.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField("密码（三个入口共用）", text: $configuration.primary.password)
+                Toggle("自动切换到备用服务器",isOn:$configuration.automaticFailover).accessibilityIdentifier("server.failover")
+                Text("连接失败时按顺序尝试备用入口；歌曲从原进度续播，电台恢复直播。三个地址须指向同一曲库。修改后点保存生效。")
+                    .font(.caption).foregroundStyle(.secondary)
+                Label("当前连接：\(connection.name)",systemImage:"network")
                 Button(busy ? "正在连接…" : "保存并连接") {
                     busy = true
                     Task {
                         defer { busy = false }
                         do {
-                            server.address = try Server.normalize(server.address)
-                            _ = try await Library(server: server).api("ping")
-                            MusicPlayer.shared.stop(); try Credentials.save(server); status = "已连接曲库"; onChange()
-                        } catch { status = error.localizedDescription }
+                            configuration = try configuration.normalized()
+                            MusicPlayer.shared.stop(); try Credentials.save(configuration)
+                            status = "设置已保存，正在测试连接…"
+                            _ = try await Library(configuration:configuration).api("ping")
+                            status = "已连接：\(connection.name)"; onChange()
+                        } catch { status = "\(error.localizedDescription)；已保存的配置可稍后重试" }
                     }
                 }.disabled(busy)
                 if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
@@ -343,7 +352,7 @@ struct SettingsView: View {
                 Text("Siri 音频接口由系统解析请求；服务器无法匹配或有多个版本时需要选择结果。")
                 Text("新应用与旧云音乐独立，需重新填写服务器。凭据保存在本机钥匙串。")
             }
-            Section("关于") { Text("云音乐 AI · 1.1.1\nSubsonic / OpenSubsonic 音乐播放器") }
+            Section("关于") { Text("云音乐 AI · 1.2.0\nSubsonic / OpenSubsonic 音乐播放器") }
         }.navigationTitle("设置").task { usage = await AudioCache.shared.usage() }
     }
 }

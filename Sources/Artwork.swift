@@ -134,8 +134,9 @@ actor ArtworkStore {
         return AlbumMatch.best(AlbumMatch.candidates(try await json(c.url!),byAlbum:byAlbum),track:track,byAlbum:byAlbum)
     }
     private func fetch(_ track:Track,server:Server,online:Bool,force:Bool) async -> AlbumArtwork? {
-        if !track.cover.isEmpty && (!force || track.kind != "song"),let url=try? server.url("getCoverArt",["id":track.cover,"size":"512"]),
-           let data=try? await HTTPClient.shared.data(url,limit:3*1024*1024),let image=Self.decode(data) { return AlbumArtwork(image:image,source:"曲库服务器") }
+        let library = server == Credentials.load() ? Library() : Library(server:server)
+        if !track.cover.isEmpty && (!force || track.kind != "song"),
+           let data=try? await library.coverData(track),let image=Self.decode(data) { return AlbumArtwork(image:image,source:"曲库服务器") }
         guard online,track.kind=="song" else { return nil }
         var candidate=try? await search(track,byAlbum:true)
         if candidate==nil { candidate=try? await search(track,byAlbum:false) }

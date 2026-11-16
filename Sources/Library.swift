@@ -43,16 +43,22 @@ struct Server: Codable, Equatable {
 enum Credentials {
     private static let service = "app.cloudmusic.siri.server"
     static func load() -> Server {
+        loadConfiguration().primary
+    }
+    static func loadConfiguration() -> ServerConfiguration {
         var item: CFTypeRef?
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                               kSecAttrAccount as String: "server", kSecReturnData as String: true]
         guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data, let server = try? JSONDecoder().decode(Server.self, from: data) else { return Server() }
-        return server
+              let data = item as? Data, let value = ServerConfiguration.decodeStored(data) else { return ServerConfiguration() }
+        return value
     }
     static func save(_ server: Server) throws {
+        var value = loadConfiguration(); value.primary = server; try save(value)
+    }
+    static func save(_ configuration: ServerConfiguration) throws {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "server"]
-        let values: [String: Any] = [kSecValueData as String: try JSONEncoder().encode(server),
+        let values: [String: Any] = [kSecValueData as String: try JSONEncoder().encode(configuration),
                                    kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]
         let result = SecItemUpdate(query as CFDictionary, values as CFDictionary)
         if result == errSecItemNotFound {
@@ -110,9 +116,11 @@ final class HTTPClient: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
               old.host == new.host, old.port == new.port, old.scheme == new.scheme else { completionHandler(nil); return }
         completionHandler(request)
     }
-    func data(_ url: URL, limit: Int = 8 * 1024 * 1024) async throws -> Data {
-        let (bytes, response) = try await session.bytes(from: url)
-        guard let r = response as? HTTPURLResponse, (200..<300).contains(r.statusCode) else { throw MusicError("服务器请求失败，请检查地址和网络") }
+    func data(_ url: URL, limit: Int = 8 * 1024 * 1024, timeout: TimeInterval = 20) async throws -> Data {
+        var request = URLRequest(url: url); request.timeoutInterval = timeout
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let r = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(r.statusCode) else { throw ServerHTTPError(status: r.statusCode) }
         if response.expectedContentLength > Int64(limit) { throw MusicError("服务器返回的数据过大") }
         var data = Data()
         for try await byte in bytes {
@@ -125,24 +133,58 @@ final class HTTPClient: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 
 struct Library {
     var server: Server
+    private var routeConfiguration: ServerConfiguration?
     #if DEBUG
     var requestOverride: ((String, [String:String]) async throws -> [String:Any])?
     init(server: Server, request: @escaping (String, [String:String]) async throws -> [String:Any]) { self.server=server; requestOverride=request }
     #endif
-    init(server: Server = Credentials.load()) { self.server = server }
+    init() { let value = Credentials.loadConfiguration(); server = value.primary; routeConfiguration = value }
+    init(server: Server) { self.server = server }
+    init(configuration: ServerConfiguration) { server = configuration.primary; routeConfiguration = configuration }
     func api(_ method: String, _ params: [String: String] = [:]) async throws -> [String: Any] {
         #if DEBUG
         if let requestOverride { return try await requestOverride(method,params) }
         if IntegrationFixture.enabled { return try IntegrationFixture.api(method, params) }
         #endif
-        let data = try await HTTPClient.shared.data(server.url(method, params))
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        if let routeConfiguration {
+            return try await ServerRouter.shared.execute(configuration: routeConfiguration) { endpoint in
+                try await Self.request(endpoint, method, params, timeout: 6)
+            }
+        }
+        return try await Self.request(server, method, params)
+    }
+    static func request(_ server: Server, _ method: String, _ params: [String:String] = [:], timeout: TimeInterval = 20) async throws -> [String:Any] {
+        let data = try await HTTPClient.shared.data(server.url(method, params), timeout: timeout)
+        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let r = root["subsonic-response"] as? [String: Any] else { throw MusicError("服务器没有返回 Subsonic 数据") }
         guard r["status"] as? String == "ok" else {
             let code = (r["error"] as? [String: Any])?["code"] as? Int
             throw MusicError(code == 40 ? "用户名或密码错误" : "音乐服务器拒绝了请求，请检查账号和服务器功能")
         }
         return r
+    }
+    func playbackSource(_ track: Track, excluding: Set<String> = []) async throws -> (url: URL, server: Server) {
+        #if DEBUG
+        if IntegrationFixture.enabled { return (try IntegrationFixture.audio(), server) }
+        #endif
+        guard let routeConfiguration else { return (try stream(track), server) }
+        return try await ServerRouter.shared.execute(configuration: routeConfiguration, excluding: excluding) { endpoint in
+            if track.kind == "radio" {
+                let response = try await Self.request(endpoint, "getInternetRadioStations", timeout: 6)
+                let stations = Self.objects((response["internetRadioStations"] as? [String:Any])?["internetRadioStation"])
+                guard let station = stations.first(where: { $0["id"] as? String == track.id }) else { throw MusicError("此服务器没有该电台") }
+                return (try Library(server: endpoint).stream(Track(station, kind: "radio")), endpoint)
+            }
+            _ = try await Self.request(endpoint, "ping", timeout: 6)
+            return (try Library(server: endpoint).stream(track), endpoint)
+        }
+    }
+    func coverData(_ track: Track) async throws -> Data {
+        let operation: (Server) async throws -> Data = { endpoint in
+            try await HTTPClient.shared.data(endpoint.url("getCoverArt", ["id": track.cover, "size":"512"]), limit: 8*1024*1024, timeout: 6)
+        }
+        if let routeConfiguration { return try await ServerRouter.shared.execute(configuration: routeConfiguration, operation: operation) }
+        return try await operation(server)
     }
     static func objects(_ value: Any?) -> [[String: Any]] { value as? [[String: Any]] ?? [] }
     func tracks(_ method: String, _ key: String, _ child: String, _ params: [String: String] = [:], kind: String = "song") async throws -> [Track] {

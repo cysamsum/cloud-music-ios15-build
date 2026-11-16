@@ -1,6 +1,16 @@
 import XCTest
 
 final class PreviewTests:XCTestCase {
+    @MainActor func testThreeServerSettingsAndFailoverSwitch() throws {
+        let app=XCUIApplication(); app.launchArguments=["--integration-tests"]; app.launch()
+        app.tabBars.buttons["更多"].tap()
+        app.buttons["服务器与缓存"].tap()
+        XCTAssertTrue(app.textFields["server.primary"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.textFields["server.backup1"].exists)
+        XCTAssertTrue(app.textFields["server.backup2"].exists)
+        XCTAssertTrue(app.switches["server.failover"].exists)
+        capture(app,"06-three-server-failover-settings")
+    }
     @MainActor func testLyricsScrollFollowsNativeSeekForwardAndBackward() throws {
         let app=XCUIApplication()
         app.launchArguments=["--integration-tests","--preview-player","--preview-lyrics-scroll"]

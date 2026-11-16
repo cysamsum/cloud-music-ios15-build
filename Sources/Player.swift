@@ -53,7 +53,9 @@ actor AudioCache {
         guard !writing.contains(temporary.lastPathComponent) else { throw MusicError("正在下载这首音频") }
         writing.insert(temporary.lastPathComponent)
         defer { writing.remove(temporary.lastPathComponent); try? FileManager.default.removeItem(at: temporary) }
-        let (bytes, response) = try await HTTPClient.shared.session.bytes(from: Library(server: server).stream(track))
+        let library = server == Credentials.load() ? Library() : Library(server:server)
+        let source = try await library.playbackSource(track)
+        let (bytes, response) = try await HTTPClient.shared.session.bytes(from: source.url)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw MusicError("音频下载失败") }
         if response.expectedContentLength > limit { throw MusicError("单个音频超过缓存上限") }
         FileManager.default.createFile(atPath: temporary.path, contents: nil)
@@ -104,6 +106,13 @@ final class MusicPlayer: ObservableObject {
     private var itemObserver: NSKeyValueObservation?
     private var stateObserver: NSKeyValueObservation?
     private var artworkTask: Task<Void,Never>?
+    private var recoveryTask: Task<Void,Never>?
+    private var stallTask: Task<Void,Never>?
+    private var attemptedRoutes = Set<String>()
+    private var wantedPlayback = false
+    private var pendingPosition: Double?
+    private var restoreInFlight = false
+    private var seekGeneration = UUID()
     private var artwork: UIImage?
     private(set) var localURL: URL?
     private(set) var sourceIdentity=""
@@ -112,15 +121,11 @@ final class MusicPlayer: ObservableObject {
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 1, preferredTimescale: 600), queue: .main) { [weak self] time in
             Task { @MainActor in
                 guard let self else { return }
-                if time.seconds.isFinite { self.elapsed = max(0, time.seconds) }
+                if self.pendingPosition == nil, time.seconds.isFinite { self.elapsed = max(0, time.seconds) }
                 if let value = self.player.currentItem?.duration.seconds, value.isFinite, value>0 { self.duration=value }
                 let status=CMGetAudioEffectsStatus()
                 self.effectsStatus=status<0 ? "当前输出格式未启用音效，保留原声播放" : CMGetAudioEffectsFrames()>0 ? "音效处理已接入当前音频" : "等待音频输出"
                 if self.playing && Int(self.elapsed) % 15 == 0 { self.saveQueue() }
-                if let failure = self.player.currentItem?.error, self.error.isEmpty {
-                    self.error = "音频播放失败，请检查服务器转码或网络"; self.playing = false
-                    _ = failure
-                }
             }
         }
         stateObserver=player.observe(\.timeControlStatus,options:[.new]) { [weak self] _,_ in
@@ -128,6 +133,7 @@ final class MusicPlayer: ObservableObject {
                 guard let self else { return }
                 self.buffering=self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
                 self.playing=self.player.timeControlStatus != .paused
+                self.monitorStall()
                 self.updateNowPlaying()
             }
         }
@@ -157,38 +163,109 @@ final class MusicPlayer: ObservableObject {
             }
         }
     }
-    func play(_ tracks: [Track], at selected: Int = 0) async throws {
+    func play(_ tracks: [Track], at selected: Int = 0, resumeAt: Double = 0) async throws {
         guard tracks.indices.contains(selected) else { throw MusicError("没有可以播放的音频") }
         let request = UUID(); token = request
+        recoveryTask?.cancel(); recoveryTask = nil; stallTask?.cancel(); attemptedRoutes = []; wantedPlayback = true
         player.pause(); playing = false
         let server = Credentials.load(), track = tracks[selected]
-        let local = await AudioCache.shared.cached(track, server: server)
-        let url = try local ?? Library(server: server).stream(track)
+        let local: URL?
+        if await AudioCache.shared.limit > 0 { local = await AudioCache.shared.cached(track,server:server) } else { local = nil }
+        let source: (url:URL,server:Server)
+        if let local { source = (local,server) } else { source = try await Library().playbackSource(track) }
+        let url = source.url
         guard token == request else { throw CancellationError() }
         do { try PlaybackAudioSession.activate() }
         catch { throw MusicError(Self.failure(error,stage:"音频输出初始化失败")) }
         EqualizerSettings.shared.apply()
-        queue = tracks; index = selected; elapsed = 0; duration=track.duration; error = ""; localURL = local; artwork=nil
+        queue = tracks; index = selected; elapsed = max(0,resumeAt); duration=track.duration; error = ""; localURL = local; artwork=nil
         sourceIdentity=SHA256.hash(data:Data(server.identity.utf8)).map { String(format:"%02x",$0) }.joined()
-        let item=AVPlayerItem(url:url)
-        effectsStatus=await PlaybackAudioEffects.attach(to:item,radio:track.kind=="radio") ? "等待音频输出" : "音效初始化失败，保留原声播放"
-        guard token==request else { throw CancellationError() }
-        itemObserver=item.observe(\.status,options:[.new]) { [weak self] item,_ in
-            Task { @MainActor in
-                guard let self,self.player.currentItem===item else { return }
-                if item.status == .failed {
-                    self.error=Self.failure(item.error ?? MusicError("服务器没有返回可播放音频"),stage:"播放失败")
-                    self.playing=false; self.buffering=false
-                }
-            }
-        }
-        player.replaceCurrentItem(with: item)
-        player.play(); playing = true; presentationRequest += 1; updateNowPlaying(); saveQueue()
+        attemptedRoutes.insert(source.server.address)
+        try await installItem(url:url,track:track,position:resumeAt,request:request)
+        guard token == request else { throw CancellationError() }
+        presentationRequest += 1; updateNowPlaying(); saveQueue()
         artworkTask?.cancel()
         artworkTask=Task {
             let result=await ArtworkStore.shared.load(track,server:server,online:UserDefaults.standard.object(forKey:"autoAlbumCover") as? Bool ?? true)
             guard !Task.isCancelled,token==request else { return }
             artwork=result?.image; updateNowPlaying()
+        }
+    }
+    private func installItem(url:URL,track:Track,position:Double,request:UUID) async throws {
+        seekGeneration=UUID(); restoreInFlight=false
+        pendingPosition = track.kind != "radio" && position > 0 ? position : nil
+        let item=AVPlayerItem(url:url)
+        effectsStatus=await PlaybackAudioEffects.attach(to:item,radio:track.kind=="radio") ? "等待音频输出" : "音效初始化失败，保留原声播放"
+        guard token==request else { throw CancellationError() }
+        itemObserver=item.observe(\.status,options:[.new,.initial]) { [weak self] item,_ in
+            Task { @MainActor in
+                guard let self,self.player.currentItem===item else { return }
+                if item.status == .failed {
+                    self.handleFailure(item.error ?? MusicError("服务器没有返回可播放音频"))
+                } else if item.status == .readyToPlay, let target=self.pendingPosition {
+                    self.finishResume(item:item,position:target,request:request)
+                }
+            }
+        }
+        player.replaceCurrentItem(with: item)
+        if pendingPosition == nil, wantedPlayback { player.play(); playing = true }
+        else if item.status == .readyToPlay, let pendingPosition { finishResume(item:item,position:pendingPosition,request:request) }
+        monitorStall()
+    }
+    private func finishResume(item:AVPlayerItem,position:Double,request:UUID) {
+        // A seek issued before readyToPlay can be cancelled during item replacement.
+        // Do not output the beginning while restoring a saved/recovered position.
+        guard !restoreInFlight else { return }
+        restoreInFlight=true
+        let seekID=seekGeneration
+        player.seek(to:CMTime(seconds:position,preferredTimescale:600),toleranceBefore:.zero,toleranceAfter:.zero) { [weak self] finished in
+            Task { @MainActor in
+                guard let self,self.token==request,self.seekGeneration==seekID,self.player.currentItem===item else { return }
+                self.restoreInFlight=false
+                self.pendingPosition=nil
+                if finished {
+                    self.elapsed=position
+                    if self.wantedPlayback { self.player.play(); self.playing=true }
+                } else {
+                    self.error="播放位置恢复失败，已暂停，避免从头播放"; self.wantedPlayback=false; self.player.pause(); self.playing=false
+                }
+                self.updateNowPlaying()
+            }
+        }
+    }
+    private func monitorStall() {
+        stallTask?.cancel(); stallTask=nil
+        guard wantedPlayback, localURL == nil, Credentials.loadConfiguration().automaticFailover,
+              player.timeControlStatus == .waitingToPlayAtSpecifiedRate || pendingPosition != nil else { return }
+        let request=token
+        stallTask=Task { [weak self] in
+            do { try await Task.sleep(for:.seconds(15)) } catch { return }
+            guard let self,self.token==request,self.wantedPlayback else { return }
+            self.handleFailure(URLError(.timedOut))
+        }
+    }
+    private func handleFailure(_ failure:Error) {
+        guard recoveryTask == nil else { return }
+        guard wantedPlayback,localURL == nil,Credentials.loadConfiguration().automaticFailover,ServerRetry.allowed(failure),let track=current else {
+            error=Self.failure(failure,stage:"播放失败"); playing=false; buffering=false; return
+        }
+        let request=token, position=max(elapsed,pendingPosition ?? 0)
+        error="正在切换备用服务器…"; buffering=true
+        recoveryTask=Task { [weak self] in
+            guard let self else { return }
+            defer { if self.token==request { self.recoveryTask=nil } }
+            do {
+                let source=try await Library().playbackSource(track,excluding:self.attemptedRoutes)
+                guard !Task.isCancelled,self.token==request,self.wantedPlayback else { return }
+                self.attemptedRoutes.insert(source.server.address)
+                self.player.pause(); self.elapsed=position
+                try await self.installItem(url:source.url,track:track,position:position,request:request)
+                self.error=""; self.updateNowPlaying()
+            } catch is CancellationError { return }
+            catch {
+                guard self.token==request else { return }
+                self.error=Self.failure(error,stage:"备用服务器也无法播放"); self.playing=false; self.buffering=false; self.player.pause()
+            }
         }
     }
     func insert(_ tracks: [Track], next: Bool) async throws {
@@ -209,13 +286,21 @@ final class MusicPlayer: ObservableObject {
     func resume() {
         guard let t = current else { return }
         if t.duration > 0 && elapsed >= t.duration - 1 { seek(0) }
-        do { try PlaybackAudioSession.activate(); error=""; player.play(); playing = true; updateNowPlaying() }
+        wantedPlayback=true
+        if player.currentItem?.status == .failed { attemptedRoutes=[]; Task { try? await play(queue,at:index,resumeAt:elapsed) }; return }
+        do { try PlaybackAudioSession.activate(); error=""; if pendingPosition == nil { player.play() }; playing = true; updateNowPlaying(); monitorStall() }
         catch { self.error=Self.failure(error,stage:"音频输出初始化失败"); playing=false }
     }
-    func pause() { player.pause(); playing = false; updateNowPlaying(); saveQueue() }
-    func stop() { token = UUID(); artworkTask?.cancel(); pause(); itemObserver=nil; player.replaceCurrentItem(with: nil); localURL = nil; queue = []; duration=0; artwork=nil; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
+    func pause() { wantedPlayback=false; stallTask?.cancel(); recoveryTask?.cancel(); recoveryTask=nil; player.pause(); playing = false; updateNowPlaying(); saveQueue() }
+    func stop() { token = UUID(); seekGeneration=UUID(); pendingPosition=nil; restoreInFlight=false; artworkTask?.cancel(); pause(); itemObserver=nil; player.replaceCurrentItem(with: nil); localURL = nil; queue = []; duration=0; artwork=nil; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil }
     func toggle() { playing ? pause() : resume() }
-    func seek(_ seconds: Double) { player.seek(to: CMTime(seconds: max(0, seconds), preferredTimescale: 600)); elapsed = max(0, seconds); updateNowPlaying() }
+    func seek(_ seconds: Double) {
+        let target=max(0,seconds); elapsed=target
+        seekGeneration=UUID(); restoreInFlight=false
+        if player.currentItem?.status == .readyToPlay { pendingPosition=nil; player.seek(to:CMTime(seconds:target,preferredTimescale:600)) }
+        else { pendingPosition=target }
+        updateNowPlaying()
+    }
     private var historyKey: String {
         let bytes = Data(Credentials.load().identity.utf8)
         return "queue." + SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
@@ -228,8 +313,9 @@ final class MusicPlayer: ObservableObject {
     func restoreOrPlay() async throws {
         if current != nil { resume(); return }
         if let data = UserDefaults.standard.data(forKey: historyKey), let saved = try? JSONDecoder().decode(History.self, from: data), saved.tracks.indices.contains(saved.index) {
-            try await play(saved.tracks, at: saved.index)
-            if let t = current, t.kind != "radio" { seek(t.duration > 0 && saved.elapsed >= t.duration - 1 ? 0 : saved.elapsed) }
+            let t=saved.tracks[saved.index]
+            let position=t.kind == "radio" || t.duration > 0 && saved.elapsed >= t.duration-1 ? 0 : saved.elapsed
+            try await play(saved.tracks, at: saved.index,resumeAt:position)
             return
         }
         let favorites = try await Library().favorites()
@@ -254,6 +340,13 @@ final class MusicPlayer: ObservableObject {
          "elapsed":elapsed,"duration":duration,"playing":playing,"kind":current?.kind ?? "none",
          "tap_status":CMGetAudioEffectsStatus(),"tap_frames":CMGetAudioEffectsFrames(),"error":error]
     }
+    #if DEBUG
+    func debugResumeLocal(_ url:URL,track:Track,position:Double) async throws {
+        stop(); token=UUID(); wantedPlayback=true; queue=[track]; index=0; elapsed=position; localURL=url
+        try PlaybackAudioSession.activate()
+        try await installItem(url:url,track:track,position:position,request:token)
+    }
+    #endif
 }
 
 enum IntegrationFixtureGuard {
