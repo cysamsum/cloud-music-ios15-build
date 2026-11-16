@@ -22,13 +22,12 @@ jobs:
       - name: Select Xcode
         shell: bash
         run: |
-          if [ -d /Applications/Xcode_27.3_beta.app ]; then
-            echo 'DEVELOPER_DIR=/Applications/Xcode_27.3_beta.app/Contents/Developer' >> "$GITHUB_ENV"
-            echo 'SIRI_FLAGS=$(inherited) SIRI_AI_PREVIEW' >> "$GITHUB_ENV"
-          else
-            echo 'DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer' >> "$GITHUB_ENV"
-            echo 'SIRI_FLAGS=$(inherited)' >> "$GITHUB_ENV"
-          fi
+          # Keep the tested 27.0 deployment target and 27.2 simulator runtime.
+          # Installing a newer beta on the runner must not silently opt production
+          # builds into preview-only macros that require iOS 27.3.
+          test -d /Applications/Xcode_27.2.app
+          echo 'DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer' >> "$GITHUB_ENV"
+          echo 'SIRI_FLAGS=$(inherited)' >> "$GITHUB_ENV"
       - name: Generate Xcode project
         run: |
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
