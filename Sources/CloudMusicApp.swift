@@ -356,6 +356,6 @@ struct SettingsView: View {
                 Text("新应用与旧云音乐独立，需重新填写服务器。凭据保存在本机钥匙串。")
             }
             Section("关于") { Text("云音乐 AI · 1.2.1\nSubsonic / OpenSubsonic 音乐播放器") }
-        }.navigationTitle("设置").task { usage = await AudioCache.shared.usage() }
+        }.navigationTitle("设置").task(id: player.cacheRevision) { usage = await AudioCache.shared.usage() }
     }
 }

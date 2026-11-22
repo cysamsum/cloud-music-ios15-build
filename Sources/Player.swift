@@ -26,6 +26,21 @@ actor AudioCache {
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
         return url
     }
+    func playable(_ track: Track, server: Server) async throws -> (url: URL, duration: Double)? {
+        guard let url = cached(track, server: server) else { return nil }
+        do {
+            let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            let duration = try await asset.load(.duration).seconds
+            try SongBuffer.validateDuration(duration, expected: track.duration)
+            try Task.checkCancellation()
+            return (url,duration)
+        } catch {
+            if OperationCancellation.contains(error) { throw error }
+            // An older build may have retained a truncated/repeated server stream.
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+    }
     func files() -> [URL] {
         (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])) ?? []
     }

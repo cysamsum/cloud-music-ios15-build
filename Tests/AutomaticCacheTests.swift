@@ -2,6 +2,20 @@ import XCTest
 @testable import CloudMusicAI
 
 final class AutomaticCacheTests: XCTestCase {
+    func testCachedSongUsesItsOwnDurationAndRejectsAnOldTruncatedFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = AudioCache(directory: root, limit: 1024 * 1024)
+        let server = Server(), track = Track(["id":"old-cache", "duration":4])
+        let song = PreparedSong(url:try IntegrationFixture.audio(seconds:4),duration:4,temporary:false)
+        _ = try await cache.retainComplete(song,track:track,server:server,protect:nil)
+        let valid = try await cache.playable(track,server:server)
+        XCTAssertEqual(valid?.duration ?? 0,4,accuracy:0.1)
+        var wrong = track; wrong.duration = 64
+        let rejected = try await cache.playable(wrong,server:server)
+        XCTAssertNil(rejected)
+        let removed = await cache.cached(track,server:server); XCTAssertNil(removed)
+    }
     func testListeningStoresCompletedSongAndEvictsOldFilesWithinLimit() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

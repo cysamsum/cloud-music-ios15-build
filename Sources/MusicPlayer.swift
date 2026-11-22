@@ -22,6 +22,7 @@ enum PlaybackClock {
     @Published var duration: Double = 0
     @Published var effectsStatus = "播放后显示音效状态"
     @Published var cacheStatus = "歌曲播放时自动保存到已启用的离线缓存"
+    @Published var cacheRevision = 0
     @Published var presentationRequest = 0
     @Published var error = ""
     @Published var repeatQueue = false
@@ -187,15 +188,15 @@ enum PlaybackClock {
         #if DEBUG
         if IntegrationFixture.enabled { return try await Library().preparedSong(track) }
         #endif
-        if await AudioCache.shared.limit > 0, let local = await AudioCache.shared.cached(track, server: server) {
+        if await AudioCache.shared.limit > 0, let local = try await AudioCache.shared.playable(track, server: server) {
             if token == request { cacheStatus = "正在使用已缓存的歌曲" }
-            return (PreparedSong(url: local, duration: track.duration, temporary: false), server)
+            return (PreparedSong(url: local.url, duration: local.duration, temporary: false), server)
         }
         let result = try await Library().preparedSong(track)
         do {
             try Task.checkCancellation()
             if let local = try await AudioCache.shared.retainComplete(result.audio, track: track, server: server, protect: protect) {
-                if token == request { cacheStatus = "歌曲已自动保存到离线缓存" }
+                if token == request { cacheStatus = "歌曲已自动保存到离线缓存"; cacheRevision += 1 }
                 return (PreparedSong(url: local, duration: result.audio.duration, temporary: false), result.server)
             }
             if token == request { cacheStatus = "离线缓存已关闭，仅保留当前播放和下一首临时缓冲" }
