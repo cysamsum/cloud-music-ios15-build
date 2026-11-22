@@ -180,6 +180,11 @@ struct Library {
         }
     }
     func preparedSong(_ track: Track) async throws -> (audio: PreparedSong, server: Server) {
+        #if DEBUG
+        if IntegrationFixture.enabled {
+            return (PreparedSong(url: try IntegrationFixture.audio(), duration: track.duration, temporary: false), server)
+        }
+        #endif
         let operation: (Server) async throws -> (PreparedSong, Server) = { endpoint in
             let url = try Library(server: endpoint).stream(track)
             return (try await SongBuffer.shared.prepare(url, expectedDuration: track.duration), endpoint)

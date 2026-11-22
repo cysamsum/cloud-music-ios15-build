@@ -184,6 +184,9 @@ enum PlaybackClock {
         }
     }
     private func prepareSong(_ track: Track, server: Server, protect: URL?, request: UUID) async throws -> (PreparedSong,Server) {
+        #if DEBUG
+        if IntegrationFixture.enabled { return try await Library().preparedSong(track) }
+        #endif
         if await AudioCache.shared.limit > 0, let local = await AudioCache.shared.cached(track, server: server) {
             if token == request { cacheStatus = "正在使用已缓存的歌曲" }
             return (PreparedSong(url: local, duration: track.duration, temporary: false), server)
