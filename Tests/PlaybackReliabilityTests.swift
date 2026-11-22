@@ -39,6 +39,23 @@ private final class AudioHTTPFixture: @unchecked Sendable {
 }
 
 final class PlaybackReliabilityTests: XCTestCase {
+    @MainActor func testCancellingCurrentPreparationClearsBufferingWithoutShowingAnError() async throws {
+        let player = MusicPlayer.shared
+        player.stop()
+        defer { player.stop(); player.debugPreparation = nil }
+        player.debugPreparation = { _ in
+            try await Task.sleep(for: .seconds(30))
+            return (PreparedSong(url: try IntegrationFixture.audio(), duration: 2, temporary: false), Server())
+        }
+        let work = Task { try await player.play([Track(["id":"cancel-current", "duration":2])]) }
+        for _ in 0..<100 {
+            if player.buffering { break }; try await Task.sleep(for:.milliseconds(10))
+        }
+        work.cancel()
+        do { try await work.value; XCTFail("Cancelled preparation returned success") }
+        catch { XCTAssertTrue(OperationCancellation.contains(error)) }
+        XCTAssertFalse(player.buffering); XCTAssertFalse(player.playing); XCTAssertTrue(player.error.isEmpty)
+    }
     func testCancellationIsNotNetworkFailureOrAUserFacingPlaybackError() {
         for error in [CancellationError() as Error, URLError(.cancelled), NSError(domain: "wrapper", code: 1, userInfo: [NSUnderlyingErrorKey: URLError(.cancelled)])] {
             XCTAssertTrue(OperationCancellation.contains(error)); XCTAssertFalse(ServerRetry.allowed(error))

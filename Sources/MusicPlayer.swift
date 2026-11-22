@@ -178,8 +178,8 @@ enum PlaybackClock {
             prefetchNext(request: request, server: server)
         } catch {
             if token == request {
-                preparationTask = nil
-                if !OperationCancellation.contains(error) { wantedPlayback = false; playing = false; buffering = false; report(error) }
+                preparationTask = nil; wantedPlayback = false; player.pause(); playing = false; buffering = false
+                if !OperationCancellation.contains(error) { report(error) }
             }
             throw error
         }
@@ -226,6 +226,7 @@ enum PlaybackClock {
         let asset = AVURLAsset(url: url, options: url.isFileURL ? [AVURLAssetPreferPreciseDurationAndTimingKey: true] : nil)
         let item = AVPlayerItem(asset: asset)
         effectsStatus = await PlaybackAudioEffects.attach(to: item, radio: track.kind == "radio") ? "等待音频输出" : "音效初始化失败，保留原声播放"
+        try Task.checkCancellation()
         guard token == request, wantedPlayback else { throw CancellationError() }
         itemObserver = item.observe(\.status, options: [.new,.initial]) { [weak self] item,_ in
             Task { @MainActor in
