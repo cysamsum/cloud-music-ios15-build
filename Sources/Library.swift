@@ -248,10 +248,7 @@ struct Library {
             let r = try await api("getInternetRadioStations")
             return ([], Self.objects((r["internetRadioStations"] as? [String: Any])?["internetRadioStation"]).filter { $0["id"] as? String == item.id }.map { Track($0, kind: "radio") })
         case "podcast":
-            let r = try await api("getPodcasts", ["id": item.id, "includeEpisodes": "true"])
-            let channels = Self.objects((r["podcasts"] as? [String: Any])?["channel"])
-            let episodes = channels.flatMap { Self.objects($0["episode"]) }.filter { ($0["streamId"] as? String)?.isEmpty == false }
-            return ([], episodes.map { Track($0, kind: "podcast") })
+            return ([], try await podcastEpisodes(showID: item.id).map(\.track))
         case "folderRoot":
             let r = try await api("getIndexes", ["musicFolderId": item.id])
             let indexes = Self.objects((r["indexes"] as? [String: Any])?["index"])

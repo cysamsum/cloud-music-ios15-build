@@ -21,6 +21,7 @@ enum PlaybackClock {
     @Published var buffering = false
     @Published var duration: Double = 0
     @Published var effectsStatus = "播放后显示音效状态"
+    @Published var cacheStatus = "歌曲播放时自动保存到已启用的离线缓存"
     @Published var presentationRequest = 0
     @Published var error = ""
     @Published var repeatQueue = false
@@ -116,14 +117,14 @@ enum PlaybackClock {
     private func readProgress(publish: Bool) {
         guard let item = player.currentItem else { return }
         if publish {
-            if let prepared, prepared.duration > 0 { duration = prepared.duration }
+            if let prepared, prepared.duration > 0 { if abs(duration - prepared.duration) > 0.01 { duration = prepared.duration } }
             else if let value = player.currentItem?.duration.seconds, value.isFinite, value > 0, current?.kind != "radio" { duration = value }
             if pendingPosition == nil {
                 let value = item.currentTime().seconds
                 if value.isFinite { elapsed = current?.kind == "radio" ? 0 : PlaybackClock.position(value, duration: duration) }
             }
-            if CMGetAudioEffectsStatus() < 0 { effectsStatus = "当前输出格式未启用音效，保留原声播放" }
-            else if CMGetAudioEffectsFrames() > 0 { effectsStatus = "音效处理已接入当前音频" }
+            let status = CMGetAudioEffectsStatus() < 0 ? "当前输出格式未启用音效，保留原声播放" : CMGetAudioEffectsFrames() > 0 ? "音效处理已接入当前音频" : effectsStatus
+            if status != effectsStatus { effectsStatus = status }
         }
     }
     func play(_ tracks: [Track], at selected: Int = 0, resumeAt: Double = 0) async throws {
@@ -151,10 +152,7 @@ enum PlaybackClock {
             #endif
             if let buffered { return (buffered.song,buffered.server) }
             if track.kind == "song" {
-                if await AudioCache.shared.limit > 0, let local = await AudioCache.shared.cached(track, server: server) {
-                    return (PreparedSong(url: local, duration: track.duration, temporary: false), server)
-                }
-                return try await Library().preparedSong(track)
+                return try await prepareSong(track, server: server, protect: nil, request: request)
             }
             let source = try await Library().playbackSource(track)
             return (PreparedSong(url: source.url, duration: track.duration, temporary: false), source.server)
@@ -185,6 +183,25 @@ enum PlaybackClock {
             throw error
         }
     }
+    private func prepareSong(_ track: Track, server: Server, protect: URL?, request: UUID) async throws -> (PreparedSong,Server) {
+        if await AudioCache.shared.limit > 0, let local = await AudioCache.shared.cached(track, server: server) {
+            if token == request { cacheStatus = "正在使用已缓存的歌曲" }
+            return (PreparedSong(url: local, duration: track.duration, temporary: false), server)
+        }
+        let result = try await Library().preparedSong(track)
+        do {
+            try Task.checkCancellation()
+            if let local = try await AudioCache.shared.retainComplete(result.audio, track: track, server: server, protect: protect) {
+                if token == request { cacheStatus = "歌曲已自动保存到离线缓存" }
+                return (PreparedSong(url: local, duration: result.audio.duration, temporary: false), result.server)
+            }
+            if token == request { cacheStatus = "离线缓存已关闭，仅保留当前播放和下一首临时缓冲" }
+        } catch {
+            if OperationCancellation.contains(error) { throw error }
+            if token == request { cacheStatus = (error as? MusicError)?.message ?? "离线缓存写入失败，本次使用临时缓冲" }
+        }
+        return result
+    }
     private func prefetchNext(request: UUID, server: Server) {
         // Only one predictable next song: no background catalogue/cover/lyrics scan.
         guard !shuffle, queue.indices.contains(index + 1), queue[index + 1].kind == "song" else { return }
@@ -192,10 +209,9 @@ enum PlaybackClock {
         prefetchTask = Task { [weak self] in
             do {
                 let value: (PreparedSong,Server)
-                if await AudioCache.shared.limit > 0, let local = await AudioCache.shared.cached(next, server: server) {
-                    value = (PreparedSong(url: local, duration: next.duration, temporary: false), server)
-                } else { value = try await Library().preparedSong(next) }
-                guard let self, !Task.isCancelled, self.token == request else { await SongBuffer.shared.release(value.0); return }
+                guard let self else { return }
+                value = try await self.prepareSong(next, server: server, protect: self.localURL, request: request)
+                guard !Task.isCancelled, self.token == request else { await SongBuffer.shared.release(value.0); return }
                 self.prefetched = (next.key, server.identity, value.0, value.1)
             } catch { /* A failed prefetch never interrupts the song being played. */ }
         }

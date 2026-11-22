@@ -45,6 +45,24 @@ actor AudioCache {
     func clear(protect: URL?) throws {
         for url in files() where url != protect && !writing.contains(url.lastPathComponent) { try FileManager.default.removeItem(at: url) }
     }
+    func retainComplete(_ song: PreparedSong, track: Track, server: Server, protect: URL?) throws -> URL? {
+        guard limit > 0, track.kind == "song", song.url.isFileURL else { return nil }
+        try Task.checkCancellation()
+        if let existing = cached(track, server: server) { return existing }
+        let bytes = size(song.url)
+        guard bytes > 0, bytes <= limit else { throw MusicError("歌曲超过离线缓存上限，本次仅使用临时缓冲") }
+        let target = location(track, server: server), temporary = target.appendingPathExtension("part")
+        guard !writing.contains(temporary.lastPathComponent) else { return nil }
+        writing.insert(temporary.lastPathComponent)
+        defer { writing.remove(temporary.lastPathComponent); try? FileManager.default.removeItem(at: temporary) }
+        try trim(reserving: bytes, protect: protect)
+        let free = try root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage ?? 0
+        guard free > bytes + 64 * 1024 * 1024 else { throw MusicError("剩余空间不足，本次仅使用临时缓冲") }
+        try FileManager.default.copyItem(at: song.url, to: temporary)
+        try Task.checkCancellation()
+        try FileManager.default.moveItem(at: temporary, to: target)
+        return target
+    }
     func download(_ track: Track, server: Server, protect: URL?) async throws {
         guard track.kind != "radio" else { throw MusicError("直播电台不能下载") }
         guard limit > 0 else { throw MusicError("请先在设置中开启本地缓存") }

@@ -291,6 +291,7 @@ struct NowPlayingView: View {
 
 struct SettingsView: View {
     var onChange: () -> Void
+    @ObservedObject private var player = MusicPlayer.shared
     @State private var configuration = Credentials.loadConfiguration()
     @ObservedObject private var connection = ServerConnectionStatus.shared
     @State private var status = ""
@@ -338,7 +339,8 @@ struct SettingsView: View {
                 Picker("大小上限", selection: $cacheMB) {
                     Text("关闭").tag(0); Text("256 MB").tag(256); Text("512 MB").tag(512); Text("1 GB").tag(1024); Text("2 GB").tag(2048)
                 }.onChange(of: cacheMB) { _, _ in Task { do { try await AudioCache.shared.trim(protect: MusicPlayer.shared.localURL); usage = await AudioCache.shared.usage() } catch { status = error.localizedDescription } } }
-                Text("已使用 \(usage / 1024 / 1024) MB；长按歌曲可缓存，超过上限自动清理最早使用的文件。")
+                Text("已使用 \(usage / 1024 / 1024) MB；播放歌曲会自动缓存，长按播客可下载；超过上限清理最早使用的文件。")
+                Text(player.cacheStatus).font(.caption).foregroundStyle(.secondary)
                 Text("关闭表示不保留离线缓存。歌曲先完整缓冲到临时文件再播放，单首上限 64 MB，只预取下一首，换歌或停止后清理；电台保持直播。").font(.caption).foregroundStyle(.secondary)
                 Button("清理缓存") { Task { do { try await AudioCache.shared.clear(protect: MusicPlayer.shared.localURL); usage = await AudioCache.shared.usage() } catch { status = error.localizedDescription } } }
             }

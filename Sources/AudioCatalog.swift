@@ -135,6 +135,29 @@ enum AudioCatalog {
         let lists=(try? await library.items("playlists")) ?? []
         let exactLists=lists.filter { MusicText.normal($0.title)==q }
         if !exactLists.isEmpty { return exactLists.map { .playlist(PlaylistEntity(id:$0.id,title:$0.title)) } }
+        let podcast = PodcastRequestText(query), pq = MusicText.normal(podcast.query)
+        let shows = (try? await library.podcastShows()) ?? []
+        let matchingShows = shows.filter { !pq.isEmpty && (MusicText.normal($0.title) == pq || podcast.explicit && MusicText.normal($0.title).contains(pq)) }
+        if !matchingShows.isEmpty {
+            if podcast.latest {
+                var values: [AudioEntity] = []
+                for show in matchingShows.prefix(5) {
+                    let episodes = try await library.podcastEpisodes(showID: show.id)
+                    if let latest = episodes.enumerated().sorted(by: {
+                        let a = $0.element.date ?? .distantPast, b = $1.element.date ?? .distantPast
+                        return a == b ? $0.offset < $1.offset : a > b
+                    }).first?.element { values.append(.podcastEpisode(PodcastEpisodeEntity(latest))) }
+                }
+                return values
+            }
+            return matchingShows.map { .podcastShow(PodcastShowEntity($0)) }
+        }
+        if podcast.explicit {
+            return try await library.podcastEpisodes().filter {
+                let title = MusicText.normal($0.track.title)
+                return !pq.isEmpty && (title.contains(pq) || MusicText.normal($0.show.title + $0.track.title) == pq)
+            }.prefix(50).map { .podcastEpisode(PodcastEpisodeEntity($0)) }
+        }
         let artists=try await library.artists(request.artist).filter { MusicText.normal($0.name)==MusicText.normal(request.artist) }
         if !artists.isEmpty {
             return request.prefersPlaylist ? artists.map { .playlist(ArtistPlaylist.entity($0)) } : artists.map { .artist(ArtistEntity(id:$0.id,name:$0.name)) }
@@ -153,6 +176,11 @@ enum AudioCatalog {
             if let id=ArtistPlaylist.artistID(list.id) { return try await library.artistSongs(id) }
             return try await library.playlist(list.id)
         case .liveRadioStation(let station): return try await library.children(LibraryItem(id:station.id,title:station.title,kind:"radio")).1
+        case .podcastShow(let show): return try await library.podcastQueue(show.id)
+        case .podcastEpisode(let episode):
+            guard let ids = CatalogPodcastEpisode.identifiers(episode.id),
+                  let value = try await library.podcastEpisodes(showID: ids.show).first(where: { $0.track.id == ids.episode }) else { throw MusicError("播客单集不存在或尚未准备完成") }
+            return [value.track]
         }
     }
 }

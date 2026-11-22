@@ -21,6 +21,8 @@ assert metadata, 'Missing compiler-generated App Intents metadata'
 contents = b'\n'.join(p.read_bytes() for p in metadata)
 for value in [b'PlayAudioIntent', b'SongEntity', b'ArtistEntity', b'PlayArtistIntent', b'SearchMusicIntent', b'RadioEntity', b'PlayRadioIntent', b'ResumeMusicIntent', b'PauseMusicIntent', b'NextMusicIntent', b'PreviousMusicIntent']:
     assert value in contents, f'Missing Siri definition: {value!r}'
+for value in [b'PodcastShowEntity', b'PodcastEpisodeEntity', b'PlayPodcastIntent']:
+    assert value in contents, f'Missing podcast Siri definition: {value!r}'
 assert (app / 'Lyrics/music-text.js').is_file()
 assert (app / 'opencc-TSCharacters.txt').is_file()
 assert not (app / 'embedded.mobileprovision').exists(), 'Cloud compilation must not use a private signing profile'

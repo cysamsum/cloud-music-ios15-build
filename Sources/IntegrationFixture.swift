@@ -20,6 +20,11 @@ enum IntegrationFixture {
         case "getPlaylists": return ["playlists": ["playlist": [["id": "fixture-list", "name": "测试列表"]]]]
         case "getPlaylist": return ["playlist": ["entry": [song]]]
         case "getInternetRadioStations": return ["internetRadioStations": ["internetRadioStation": [["id": "fixture-radio", "name": "香港電台", "streamUrl": "https://radio.example.invalid/live"]]]]
+        case "getPodcasts":
+            return ["podcasts": ["channel": [["id":"fixture-podcast", "title":"古典音樂風", "description":"播客测试", "episode":[
+                ["id":"episode-old", "streamId":"stream-old", "title":"旧单集", "status":"completed", "duration":2, "publishDate":"2026-11-01T08:00:00Z"],
+                ["id":"episode-new", "streamId":"stream-new", "title":"新单集", "status":"completed", "duration":2, "publishDate":"2026-11-20T08:00:00Z"]
+            ]]]]]
         default: throw MusicError("整合测试没有实现此服务器方法")
         }
     }

@@ -158,6 +158,8 @@ enum AudioEntity {
     case album(AlbumEntity)
     case playlist(PlaylistEntity)
     case liveRadioStation(RadioEntity)
+    case podcastShow(PodcastShowEntity)
+    case podcastEpisode(PodcastEpisodeEntity)
 
     struct AudioIntentValueQuery: IntentValueQuery {
         func values(for input: AudioSearch) async throws -> [AudioEntity] {
@@ -256,6 +258,7 @@ struct CloudMusicShortcuts: AppShortcutsProvider {
         AppShortcut(intent: SearchMusicIntent(), phrases: ["在\(.applicationName)搜索音乐"], shortTitle: "搜索音乐", systemImageName: "magnifyingglass")
         AppShortcut(intent: ResumeMusicIntent(), phrases: ["用\(.applicationName)播放音乐", "继续播放\(.applicationName)"], shortTitle: "继续播放音乐", systemImageName: "play.circle")
         AppShortcut(intent: PlayRadioIntent(), phrases: ["用\(.applicationName)播放电台"], shortTitle: "播放电台", systemImageName: "radio")
+        AppShortcut(intent: PlayPodcastIntent(), phrases: ["用\(.applicationName)播放\(\.$show)播客", "用\(.applicationName)收听\(\.$show)", "用\(.applicationName)播放播客"], shortTitle: "播放播客", systemImageName: "mic")
         AppShortcut(intent: PlayArtistIntent(), phrases: ["用\(.applicationName)播放\(\.$artist)的歌", "用\(.applicationName)播放\(\.$artist)的列表", "用\(.applicationName)播放歌手音乐"], shortTitle: "播放歌手音乐", systemImageName: "person.wave.2")
         AppShortcut(intent: PauseMusicIntent(), phrases: ["暂停\(.applicationName)"], shortTitle: "暂停播放", systemImageName: "pause.circle")
         AppShortcut(intent: NextMusicIntent(), phrases: ["\(.applicationName)下一首"], shortTitle: "下一首", systemImageName: "forward.end")
