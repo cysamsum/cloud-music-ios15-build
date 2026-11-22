@@ -1,0 +1,379 @@
+import Foundation
+import AVFoundation
+import MediaPlayer
+import Combine
+import UIKit
+import CryptoKit
+
+enum PlaybackClock {
+    static func position(_ value: Double, duration: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return max(0, duration.isFinite && duration > 0 ? min(value, duration) : value)
+    }
+}
+
+@MainActor final class MusicPlayer: ObservableObject {
+    static let shared = MusicPlayer()
+    @Published var queue: [Track] = []
+    @Published var index = 0
+    @Published var elapsed: Double = 0
+    @Published var playing = false
+    @Published var buffering = false
+    @Published var duration: Double = 0
+    @Published var effectsStatus = "播放后显示音效状态"
+    @Published var presentationRequest = 0
+    @Published var error = ""
+    @Published var repeatQueue = false
+    @Published var shuffle = false
+    var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
+    private let player = AVPlayer()
+    private var observer: Any?
+    private var token = UUID()
+    private var itemObserver: NSKeyValueObservation?
+    private var stateObserver: NSKeyValueObservation?
+    private var notifications: [NSObjectProtocol] = []
+    private var artworkTask: Task<Void,Never>?
+    private var recoveryTask: Task<Void,Never>?
+    private var stallTask: Task<Void,Never>?
+    private var preparationTask: Task<(PreparedSong,Server),Error>?
+    private var prefetchTask: Task<Void,Never>?
+    private var prepared: PreparedSong?
+    private var prefetched: (key: String, identity: String, song: PreparedSong, server: Server)?
+    private var attemptedRoutes = Set<String>()
+    private var wantedPlayback = false
+    private var pendingPosition: Double?
+    private var restoreInFlight = false
+    private var seekGeneration = UUID()
+    private var artwork: UIImage?
+    private var visible = UIApplication.shared.applicationState == .active
+    private var lastCheckpoint = Date.distantPast
+    private(set) var localURL: URL?
+    private(set) var sourceIdentity = ""
+    #if DEBUG
+    var debugPreparation: ((Track) async throws -> (PreparedSong,Server))?
+    #endif
+
+    private init() {
+        stateObserver = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _,_ in
+            Task { @MainActor in
+                guard let self else { return }
+                let status = self.player.timeControlStatus
+                self.buffering = self.wantedPlayback && (self.preparationTask != nil || self.pendingPosition != nil || status == .waitingToPlayAtSpecifiedRate)
+                self.playing = self.wantedPlayback && (self.buffering || status == .playing)
+                self.monitorStall(); self.updateNowPlaying()
+            }
+        }
+        notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
+            Task { @MainActor in
+                guard let self, self.wantedPlayback, note.object as? AVPlayerItem === self.player.currentItem else { return }
+                await self.next()
+            }
+        })
+        notifications.append(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.setVisible(false) }
+        })
+        notifications.append(NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.setVisible(true) }
+        })
+        notifications.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
+                Task { @MainActor in self?.pause() }
+            }
+        })
+        notifications.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            if note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                Task { @MainActor in self?.pause() }
+            }
+        })
+        let remote = MPRemoteCommandCenter.shared()
+        remote.playCommand.addTarget { _ in Task { @MainActor in self.resume() }; return .success }
+        remote.pauseCommand.addTarget { _ in Task { @MainActor in self.pause() }; return .success }
+        remote.togglePlayPauseCommand.addTarget { _ in Task { @MainActor in self.toggle() }; return .success }
+        remote.nextTrackCommand.addTarget { _ in Task { @MainActor in await self.next() }; return .success }
+        remote.previousTrackCommand.addTarget { _ in Task { @MainActor in await self.previous() }; return .success }
+        remote.changePlaybackPositionCommand.addTarget { event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            Task { @MainActor in self.seek(event.positionTime) }; return .success
+        }
+    }
+    private func clearObserver() { if let observer { player.removeTimeObserver(observer); self.observer = nil } }
+    private func observeProgress() {
+        clearObserver()
+        guard let item = player.currentItem else { return }
+        let request = token
+        observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: visible ? 1 : 30, preferredTimescale: 600), queue: .main) { [weak self, weak item] _ in
+            Task { @MainActor in
+                guard let self, let item, self.token == request, self.player.currentItem === item else { return }
+                self.readProgress(publish: self.visible)
+                if Date().timeIntervalSince(self.lastCheckpoint) >= 60 { self.savePosition() }
+            }
+        }
+    }
+    private func setVisible(_ value: Bool) {
+        visible = value; readProgress(publish: value); observeProgress()
+        if !value { savePosition() }
+    }
+    private func readProgress(publish: Bool) {
+        guard let item = player.currentItem else { return }
+        if publish {
+            if let prepared, prepared.duration > 0 { duration = prepared.duration }
+            else if let value = player.currentItem?.duration.seconds, value.isFinite, value > 0, current?.kind != "radio" { duration = value }
+            if pendingPosition == nil {
+                let value = item.currentTime().seconds
+                if value.isFinite { elapsed = current?.kind == "radio" ? 0 : PlaybackClock.position(value, duration: duration) }
+            }
+            if CMGetAudioEffectsStatus() < 0 { effectsStatus = "当前输出格式未启用音效，保留原声播放" }
+            else if CMGetAudioEffectsFrames() > 0 { effectsStatus = "音效处理已接入当前音频" }
+        }
+    }
+    func play(_ tracks: [Track], at selected: Int = 0, resumeAt: Double = 0) async throws {
+        guard tracks.indices.contains(selected) else { throw MusicError("没有可以播放的音频") }
+        try Task.checkCancellation()
+        let track = tracks[selected], server = Credentials.load()
+        let buffered = prefetched.flatMap { $0.key == track.key && $0.identity == server.identity ? $0 : nil }
+        let discarded = prefetched; prefetched = nil
+        let request = UUID(); token = request
+        preparationTask?.cancel(); preparationTask = nil; prefetchTask?.cancel(); prefetchTask = nil
+        recoveryTask?.cancel(); recoveryTask = nil; stallTask?.cancel(); artworkTask?.cancel()
+        seekGeneration = UUID(); pendingPosition = nil; restoreInFlight = false
+        player.pause(); clearObserver(); itemObserver = nil; player.replaceCurrentItem(with: nil)
+        let old = prepared; prepared = nil; await SongBuffer.shared.release(old)
+        if buffered == nil { await SongBuffer.shared.release(discarded?.song) }
+        guard token == request else { throw CancellationError() }
+        queue = tracks; index = selected; duration = track.kind == "radio" ? 0 : track.duration
+        elapsed = PlaybackClock.position(resumeAt, duration: duration); error = ""; artwork = nil; localURL = nil
+        attemptedRoutes = []; wantedPlayback = true; playing = true; buffering = true
+        sourceIdentity = SHA256.hash(data: Data(server.identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        saveQueue(); updateNowPlaying()
+        let task = Task<(PreparedSong,Server),Error> {
+            #if DEBUG
+            if let debugPreparation { return try await debugPreparation(track) }
+            #endif
+            if let buffered { return (buffered.song,buffered.server) }
+            if track.kind == "song" {
+                if await AudioCache.shared.limit > 0, let local = await AudioCache.shared.cached(track, server: server) {
+                    return (PreparedSong(url: local, duration: track.duration, temporary: false), server)
+                }
+                return try await Library().preparedSong(track)
+            }
+            let source = try await Library().playbackSource(track)
+            return (PreparedSong(url: source.url, duration: track.duration, temporary: false), source.server)
+        }
+        preparationTask = task
+        do {
+            let result = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
+            guard !Task.isCancelled, token == request, wantedPlayback else { await SongBuffer.shared.release(result.0); throw CancellationError() }
+            preparationTask = nil; prepared = result.0; localURL = result.0.url.isFileURL ? result.0.url : nil
+            if track.kind != "radio", result.0.duration > 0 { duration = result.0.duration }
+            elapsed = PlaybackClock.position(resumeAt, duration: duration)
+            attemptedRoutes.insert(result.1.address)
+            try PlaybackAudioSession.activate(); EqualizerSettings.shared.apply()
+            try await installItem(url: result.0.url, track: track, position: elapsed, request: request)
+            guard token == request else { throw CancellationError() }
+            presentationRequest += 1; updateNowPlaying(); saveQueue()
+            artworkTask = Task {
+                let result = await ArtworkStore.shared.load(track, server: server, online: UserDefaults.standard.object(forKey: "autoAlbumCover") as? Bool ?? true)
+                guard !Task.isCancelled, token == request else { return }
+                artwork = result?.image; updateNowPlaying()
+            }
+            prefetchNext(request: request, server: server)
+        } catch {
+            if token == request {
+                preparationTask = nil
+                if !OperationCancellation.contains(error) { wantedPlayback = false; playing = false; buffering = false; report(error) }
+            }
+            throw error
+        }
+    }
+    private func prefetchNext(request: UUID, server: Server) {
+        // Only one predictable next song: no background catalogue/cover/lyrics scan.
+        guard !shuffle, queue.indices.contains(index + 1), queue[index + 1].kind == "song" else { return }
+        let next = queue[index + 1]
+        prefetchTask = Task { [weak self] in
+            do {
+                let value: (PreparedSong,Server)
+                if await AudioCache.shared.limit > 0, let local = await AudioCache.shared.cached(next, server: server) {
+                    value = (PreparedSong(url: local, duration: next.duration, temporary: false), server)
+                } else { value = try await Library().preparedSong(next) }
+                guard let self, !Task.isCancelled, self.token == request else { await SongBuffer.shared.release(value.0); return }
+                self.prefetched = (next.key, server.identity, value.0, value.1)
+            } catch { /* A failed prefetch never interrupts the song being played. */ }
+        }
+    }
+    private func installItem(url: URL, track: Track, position: Double, request: UUID) async throws {
+        seekGeneration = UUID(); restoreInFlight = false
+        pendingPosition = track.kind != "radio" && position > 0 ? position : nil
+        let asset = AVURLAsset(url: url, options: url.isFileURL ? [AVURLAssetPreferPreciseDurationAndTimingKey: true] : nil)
+        let item = AVPlayerItem(asset: asset)
+        effectsStatus = await PlaybackAudioEffects.attach(to: item, radio: track.kind == "radio") ? "等待音频输出" : "音效初始化失败，保留原声播放"
+        guard token == request, wantedPlayback else { throw CancellationError() }
+        itemObserver = item.observe(\.status, options: [.new,.initial]) { [weak self] item,_ in
+            Task { @MainActor in
+                guard let self, self.token == request, self.player.currentItem === item else { return }
+                if item.status == .failed { self.handleFailure(item.error ?? MusicError("服务器没有返回可播放音频")) }
+                else if item.status == .readyToPlay, let target = self.pendingPosition { self.finishResume(item: item, position: target, request: request) }
+            }
+        }
+        clearObserver(); player.replaceCurrentItem(with: item); observeProgress()
+        if pendingPosition == nil, wantedPlayback { player.play(); playing = true }
+        else if item.status == .readyToPlay, let pendingPosition { finishResume(item: item, position: pendingPosition, request: request) }
+        monitorStall()
+    }
+    private func finishResume(item: AVPlayerItem, position: Double, request: UUID) {
+        guard !restoreInFlight else { return }
+        restoreInFlight = true
+        let seekID = seekGeneration, target = PlaybackClock.position(position, duration: duration)
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            Task { @MainActor in
+                guard let self, self.token == request, self.seekGeneration == seekID, self.player.currentItem === item else { return }
+                self.restoreInFlight = false; self.pendingPosition = nil
+                if finished {
+                    self.elapsed = PlaybackClock.position(item.currentTime().seconds, duration: self.duration)
+                    if self.wantedPlayback { self.player.play(); self.playing = true }
+                } else {
+                    self.error = "播放位置恢复失败，已暂停，避免从头播放"; self.wantedPlayback = false; self.player.pause(); self.playing = false
+                }
+                self.buffering = false; self.monitorStall(); self.updateNowPlaying(); self.savePosition()
+            }
+        }
+    }
+    private func monitorStall() {
+        stallTask?.cancel(); stallTask = nil
+        guard wantedPlayback, localURL == nil, preparationTask == nil, Credentials.loadConfiguration().automaticFailover,
+              let item = player.currentItem, player.timeControlStatus == .waitingToPlayAtSpecifiedRate || pendingPosition != nil else { return }
+        let request = token
+        stallTask = Task { [weak self, weak item] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            guard let self, let item, self.token == request, self.wantedPlayback, self.player.currentItem === item,
+                  self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate || self.pendingPosition != nil else { return }
+            self.handleFailure(URLError(.timedOut))
+        }
+    }
+    private func handleFailure(_ failure: Error) {
+        guard !OperationCancellation.contains(failure), recoveryTask == nil else { return }
+        guard wantedPlayback, localURL == nil, Credentials.loadConfiguration().automaticFailover, ServerRetry.allowed(failure), let track = current else {
+            error = Self.failure(failure, stage: "播放失败"); wantedPlayback = false; player.pause(); playing = false; buffering = false; return
+        }
+        let request = token, actual = player.currentItem?.currentTime().seconds ?? elapsed
+        let position = track.kind == "radio" ? 0 : PlaybackClock.position(pendingPosition ?? actual, duration: duration)
+        error = "正在切换备用服务器…"; buffering = true
+        recoveryTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.token == request { self.recoveryTask = nil } }
+            do {
+                let source = try await Library().playbackSource(track, excluding: self.attemptedRoutes)
+                guard !Task.isCancelled, self.token == request, self.wantedPlayback else { return }
+                self.attemptedRoutes.insert(source.server.address); self.player.pause(); self.elapsed = position
+                try await self.installItem(url: source.url, track: track, position: position, request: request)
+                self.error = ""; self.updateNowPlaying()
+            } catch {
+                guard self.token == request, !OperationCancellation.contains(error) else { return }
+                self.error = Self.failure(error, stage: "备用服务器也无法播放"); self.wantedPlayback = false
+                self.playing = false; self.buffering = false; self.player.pause()
+            }
+        }
+    }
+    func report(_ failure: Error) { if !OperationCancellation.contains(failure) { error = Self.failure(failure, stage: "播放失败") } }
+    func insert(_ tracks: [Track], next: Bool) async throws {
+        if current == nil { try await play(tracks); return }
+        queue.insert(contentsOf: tracks, at: next ? min(index + 1, queue.count) : queue.count)
+        prefetchTask?.cancel(); let old = prefetched; prefetched = nil; await SongBuffer.shared.release(old?.song)
+        prefetchNext(request: token, server: Credentials.load()); saveQueue()
+    }
+    func next() async {
+        guard !queue.isEmpty else { return }
+        let next = shuffle && queue.count > 1 ? queue.indices.filter { $0 != index }.randomElement()! : index + 1
+        if next >= queue.count && !repeatQueue { pause(); return }
+        do { try await play(queue, at: next % queue.count) } catch { report(error) }
+    }
+    func previous() async {
+        if elapsed > 3 { seek(0); return }
+        do { try await play(queue, at: max(0, index - 1)) } catch { report(error) }
+    }
+    func resume() {
+        guard current != nil else { return }
+        if player.currentItem == nil || player.currentItem?.status == .failed {
+            let tracks = queue, selected = index, position = elapsed
+            Task { do { try await play(tracks, at: selected, resumeAt: position) } catch { report(error) } }; return
+        }
+        wantedPlayback = true
+        if duration > 0 && elapsed >= duration - 0.1 { seek(0) }
+        do { try PlaybackAudioSession.activate(); error = ""; if pendingPosition == nil { player.play() }; playing = true; updateNowPlaying(); monitorStall() }
+        catch { report(error); playing = false }
+    }
+    func pause() {
+        wantedPlayback = false; preparationTask?.cancel(); prefetchTask?.cancel(); stallTask?.cancel(); recoveryTask?.cancel(); recoveryTask = nil
+        player.pause(); readProgress(publish: true); playing = false; buffering = false; updateNowPlaying(); saveQueue()
+        // A completed prefetch may be reused; an in-flight one is cancelled above.
+    }
+    func stop() {
+        pause(); token = UUID(); seekGeneration = UUID(); pendingPosition = nil; restoreInFlight = false
+        artworkTask?.cancel(); clearObserver(); itemObserver = nil; player.replaceCurrentItem(with: nil)
+        let old = prepared, next = prefetched?.song; prepared = nil; prefetched = nil; preparationTask = nil
+        Task { await SongBuffer.shared.release(old); await SongBuffer.shared.release(next) }
+        localURL = nil; queue = []; elapsed = 0; duration = 0; artwork = nil; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+    func toggle() { playing ? pause() : resume() }
+    func seek(_ seconds: Double) {
+        guard current?.kind != "radio", let item = player.currentItem else { return }
+        let target = PlaybackClock.position(seconds, duration: duration)
+        elapsed = target; seekGeneration = UUID(); restoreInFlight = false; pendingPosition = target
+        item.cancelPendingSeeks()
+        if item.status == .readyToPlay { finishResume(item: item, position: target, request: token) }
+        updateNowPlaying()
+    }
+    private var historyKey: String { "queue." + SHA256.hash(data: Data(Credentials.load().identity.utf8)).map { String(format: "%02x", $0) }.joined() }
+    private struct History: Codable { var tracks: [Track]; var index: Int; var elapsed: Double }
+    private func saveQueue() {
+        guard !queue.isEmpty, !IntegrationFixtureGuard.active else { return }
+        if let data = try? JSONEncoder().encode(History(tracks: queue, index: index, elapsed: elapsed)) { UserDefaults.standard.set(data, forKey: historyKey) }
+        savePosition()
+    }
+    private func savePosition() {
+        guard !queue.isEmpty, !IntegrationFixtureGuard.active else { return }
+        let value = pendingPosition ?? player.currentItem?.currentTime().seconds ?? elapsed
+        UserDefaults.standard.set(PlaybackClock.position(value, duration: duration), forKey: historyKey + ".position")
+        lastCheckpoint = Date()
+    }
+    func restoreOrPlay() async throws {
+        if current != nil { resume(); return }
+        if let data = UserDefaults.standard.data(forKey: historyKey), let saved = try? JSONDecoder().decode(History.self, from: data), saved.tracks.indices.contains(saved.index) {
+            let track = saved.tracks[saved.index]
+            let stored = UserDefaults.standard.object(forKey: historyKey + ".position") as? Double ?? saved.elapsed
+            let position = track.kind == "radio" || track.duration > 0 && stored >= track.duration - 1 ? 0 : stored
+            try await play(saved.tracks, at: saved.index, resumeAt: position); return
+        }
+        let favorites = try await Library().favorites(); try await play(favorites.isEmpty ? Library().random() : favorites)
+    }
+    private func updateNowPlaying() {
+        guard let track = current else { return }
+        let actual = pendingPosition ?? player.currentItem?.currentTime().seconds ?? elapsed
+        var info: [String:Any] = [MPMediaItemPropertyTitle: track.title, MPMediaItemPropertyArtist: track.artist,
+            MPMediaItemPropertyAlbumTitle: track.album, MPMediaItemPropertyPlaybackDuration: duration,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: track.kind == "radio" ? 0 : PlaybackClock.position(actual, duration: duration),
+            MPNowPlayingInfoPropertyPlaybackRate: wantedPlayback && player.timeControlStatus == .playing ? 1.0 : 0.0]
+        if let artwork { info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork } }
+        if track.kind == "radio" { info[MPNowPlayingInfoPropertyIsLiveStream] = true }
+        MPRemoteCommandCenter.shared().changePlaybackPositionCommand.isEnabled = track.kind != "radio" && duration > 0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+    static func failure(_ error: Error, stage: String) -> String {
+        if let value = error as? MusicError { return value.message }
+        let ns = error as NSError
+        return "\(stage)（\(ns.domain) \(ns.code)）。请检查网络、音频格式或服务器转码。"
+    }
+    func diagnosticSnapshot() -> [String:Any] {
+        ["item_status": player.currentItem?.status.rawValue ?? -1, "time_control": player.timeControlStatus.rawValue,
+         "elapsed": elapsed, "item_elapsed": player.currentItem?.currentTime().seconds ?? 0, "duration": duration,
+         "playing": playing, "kind": current?.kind ?? "none", "local_buffer": localURL != nil,
+         "progress_interval": visible ? 1 : 30, "tap_status": CMGetAudioEffectsStatus(), "tap_frames": CMGetAudioEffectsFrames(), "error": error]
+    }
+    #if DEBUG
+    func debugResumeLocal(_ url: URL, track: Track, position: Double) async throws {
+        stop(); token = UUID(); wantedPlayback = true; queue = [track]; index = 0; elapsed = position; duration = track.duration; localURL = url
+        prepared = PreparedSong(url: url, duration: track.duration, temporary: false)
+        try PlaybackAudioSession.activate(); try await installItem(url: url, track: track, position: position, request: token)
+    }
+    func debugSetVisible(_ value: Bool) { setVisible(value) }
+    #endif
+}

@@ -179,6 +179,14 @@ struct Library {
             return (try Library(server: endpoint).stream(track), endpoint)
         }
     }
+    func preparedSong(_ track: Track) async throws -> (audio: PreparedSong, server: Server) {
+        let operation: (Server) async throws -> (PreparedSong, Server) = { endpoint in
+            let url = try Library(server: endpoint).stream(track)
+            return (try await SongBuffer.shared.prepare(url, expectedDuration: track.duration), endpoint)
+        }
+        if let routeConfiguration { return try await ServerRouter.shared.execute(configuration: routeConfiguration, operation: operation) }
+        return try await operation(server)
+    }
     func coverData(_ track: Track) async throws -> Data {
         let operation: (Server) async throws -> Data = { endpoint in
             try await HTTPClient.shared.data(endpoint.url("getCoverArt", ["id": track.cover, "size":"512"]), limit: 8*1024*1024, timeout: 6)

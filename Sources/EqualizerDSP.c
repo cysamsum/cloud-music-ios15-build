@@ -5,7 +5,7 @@
 
 struct CMEQState {
     double rate, b[10][3], a[10][2], z[8][10][2];
-    unsigned channels;
+    unsigned channels, activeMask;
     bool enabled, bypass;
     float gain;
 };
@@ -20,12 +20,12 @@ CMEQState *CMEQCreate(double rate, unsigned channels) {
 void CMEQDestroy(CMEQState *s) { free(s); }
 void CMEQConfigure(CMEQState *s, bool enabled, const float bands[10], float gainDB) {
     if (!s) return;
-    bool hasBands=false;
+    bool hasBands=false; s->activeMask=0;
     double boost=0;
     for (unsigned i=0;i<10;i++) {
         double db=enabled ? clampDB(bands[i]) : 0;
         if (frequencies[i] >= s->rate*0.48) db=0;
-        if (fabs(db)>0.0001) hasBands=true;
+        if (fabs(db)>0.0001) { hasBands=true; s->activeMask |= 1u<<i; }
         double A=pow(10,db/40), w=2*M_PI*fmin(frequencies[i],s->rate*0.48)/s->rate;
         double alpha=sin(w)/(2*1.41421356237), a0=1+alpha/A;
         s->b[i][0]=(1+alpha*A)/a0; s->b[i][1]=-2*cos(w)/a0; s->b[i][2]=(1-alpha*A)/a0;
@@ -47,11 +47,12 @@ void CMEQConfigure(CMEQState *s, bool enabled, const float bands[10], float gain
     s->bypass=!s->enabled && fabsf(clampDB(gainDB))<0.0001f;
     memset(s->z,0,sizeof(s->z));
 }
+bool CMEQIsBypassed(const CMEQState *s) { return !s || s->bypass; }
 float CMEQSample(CMEQState *s, unsigned channel, float sample) {
     if (!s || channel>=s->channels) return sample;
     double x=isfinite(sample) ? sample : 0;
     if (s->bypass) return (float)x;
-    if (s->enabled) for (unsigned i=0;i<10;i++) {
+    if (s->enabled) for (unsigned i=0;i<10;i++) if (s->activeMask & (1u<<i)) {
         double y=s->b[i][0]*x+s->z[channel][i][0];
         s->z[channel][i][0]=s->b[i][1]*x-s->a[i][0]*y+s->z[channel][i][1];
         s->z[channel][i][1]=s->b[i][2]*x-s->a[i][1]*y;

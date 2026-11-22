@@ -1,0 +1,136 @@
+import XCTest
+import AVFoundation
+import Network
+@testable import CloudMusicAI
+
+private final class AudioHTTPFixture: @unchecked Sendable {
+    private let listener: NWListener
+    private let work = DispatchQueue(label: "cloudmusic.buffer.test")
+    let data: Data
+    let declaredLength: Int
+    init(data: Data, declaredLength: Int? = nil) throws {
+        self.data = data; self.declaredLength = declaredLength ?? data.count
+        listener = try NWListener(using: .tcp, on: .any)
+    }
+    func start() async throws -> URL {
+        listener.newConnectionHandler = { [weak self] connection in
+            guard let self else { return }
+            connection.start(queue: self.work)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { _,_,_,_ in
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: \(self.declaredLength)\r\nConnection: close\r\n\r\n"
+                connection.send(content: Data(header.utf8) + self.data, completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            listener.stateUpdateHandler = { [weak self] state in
+                guard let self else { return }
+                switch state {
+                case .ready:
+                    self.listener.stateUpdateHandler = nil
+                    continuation.resume(returning: URL(string: "http://127.0.0.1:\(self.listener.port!.rawValue)/song")!)
+                case .failed(let error): self.listener.stateUpdateHandler = nil; continuation.resume(throwing: error)
+                default: break
+                }
+            }
+            listener.start(queue: work)
+        }
+    }
+    func stop() { listener.cancel() }
+}
+
+final class PlaybackReliabilityTests: XCTestCase {
+    func testCancellationIsNotNetworkFailureOrAUserFacingPlaybackError() {
+        for error in [CancellationError() as Error, URLError(.cancelled), NSError(domain: "wrapper", code: 1, userInfo: [NSUnderlyingErrorKey: URLError(.cancelled)])] {
+            XCTAssertTrue(OperationCancellation.contains(error)); XCTAssertFalse(ServerRetry.allowed(error))
+        }
+        XCTAssertFalse(OperationCancellation.contains(URLError(.timedOut)))
+    }
+    func testFiniteSongClockDoesNotAcceptAccumulatedPreviousTracksOrInvalidTimes() {
+        XCTAssertEqual(PlaybackClock.position(753, duration: 266), 266)
+        XCTAssertEqual(PlaybackClock.position(.infinity, duration: 266), 0)
+        XCTAssertEqual(PlaybackClock.position(.nan, duration: 266), 0)
+        XCTAssertEqual(PlaybackClock.position(-10, duration: 266), 0)
+        XCTAssertEqual(PlaybackClock.position(80, duration: 266), 80)
+    }
+    func testCompleteSongValidationRejectsTruncationRepeatsAndOversizedBuffers() throws {
+        try SongBuffer.validateSize(4096, expected: 4096)
+        try SongBuffer.validateSize(4096, expected: -1)
+        XCTAssertThrowsError(try SongBuffer.validateSize(2048, expected: 4096))
+        XCTAssertThrowsError(try SongBuffer.validateSize(0, expected: -1))
+        XCTAssertThrowsError(try SongBuffer.validateSize(SongBuffer.fileLimit + 1, expected: -1))
+        try SongBuffer.validateDuration(266.03, expected: 266)
+        XCTAssertThrowsError(try SongBuffer.validateDuration(120, expected: 266))
+        XCTAssertThrowsError(try SongBuffer.validateDuration(798, expected: 266))
+    }
+    func testBackgroundLyricsJobsStayCancelledAfterReturningToForeground() {
+        let activity = LyricsActivity(), old = activity.ticket()
+        XCTAssertTrue(activity.allows(old))
+        activity.set(false); XCTAssertFalse(activity.allows(old))
+        activity.set(true); XCTAssertFalse(activity.allows(old))
+        XCTAssertTrue(activity.allows(activity.ticket()))
+    }
+    func testFlatEqualizerCanBypassTheWholeAudioBuffer() throws {
+        let dsp = try XCTUnwrap(CMEQCreate(48000, 2)); defer { CMEQDestroy(dsp) }
+        let flat = [Float](repeating: 0, count: 10)
+        CMEQConfigure(dsp, false, flat, 0); XCTAssertTrue(CMEQIsBypassed(dsp))
+        CMEQConfigure(dsp, true, flat, 0); XCTAssertTrue(CMEQIsBypassed(dsp))
+        CMEQConfigure(dsp, false, flat, 3); XCTAssertFalse(CMEQIsBypassed(dsp))
+        CMEQConfigure(dsp, true, [6,0,0,0,0,0,0,0,0,0], 0); XCTAssertFalse(CMEQIsBypassed(dsp))
+    }
+    func testHTTPTransferFinishesAndBufferIsRemovedAfterUse() async throws {
+        let fixture = try AudioHTTPFixture(data: Data(contentsOf: IntegrationFixture.audio(seconds: 4)))
+        defer { fixture.stop() }
+        let url = try await fixture.start()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let buffer = SongBuffer(directory: folder)
+        let song = try await buffer.prepare(url, expectedDuration: 4)
+        XCTAssertTrue(song.temporary); XCTAssertTrue(song.url.isFileURL)
+        XCTAssertEqual(song.duration, 4, accuracy: 0.1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: song.url.path))
+        await buffer.release(song)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: song.url.path))
+    }
+    func testTruncatedHTTPAudioNeverBecomesPlayableBuffer() async throws {
+        let data = try Data(contentsOf: IntegrationFixture.audio(seconds: 4))
+        let fixture = try AudioHTTPFixture(data: Data(data.prefix(1024)), declaredLength: data.count)
+        defer { fixture.stop() }
+        let url = try await fixture.start()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let buffer = SongBuffer(directory: folder)
+        do { _ = try await buffer.prepare(url, expectedDuration: 4); XCTFail("Truncated transfer accepted") } catch {}
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+    @MainActor func testSupersededPlaybackCannotPublishCancellationOrPreviousElapsedTime() async throws {
+        let player = MusicPlayer.shared, url = try IntegrationFixture.audio(seconds: 64)
+        player.stop()
+        defer { player.stop(); player.debugPreparation = nil }
+        let old = Track(["id": "old", "title": "旧曲", "duration": 64])
+        let new = Track(["id": "new", "title": "新曲", "duration": 64])
+        player.debugPreparation = { track in
+            if track.id == "old" { try await Task.sleep(for: .seconds(30)) }
+            return (PreparedSong(url: url, duration: 64, temporary: false), Server())
+        }
+        let first = Task { try await player.play([old], resumeAt: 35) }
+        for _ in 0..<100 {
+            if player.current?.id == "old" { break }; try await Task.sleep(for: .milliseconds(10))
+        }
+        try await player.play([new])
+        do { try await first.value; XCTFail("Old request should have been cancelled") }
+        catch { XCTAssertTrue(OperationCancellation.contains(error)); player.report(error) }
+        XCTAssertEqual(player.current?.id, "new"); XCTAssertTrue(player.error.isEmpty)
+        XCTAssertLessThan(player.elapsed, 2)
+        player.debugSetVisible(false)
+        XCTAssertEqual(player.diagnosticSnapshot()["progress_interval"] as? Int, 30)
+        player.debugSetVisible(true)
+        XCTAssertEqual(player.diagnosticSnapshot()["progress_interval"] as? Int, 1)
+        player.pause(); player.seek(22)
+        for _ in 0..<100 {
+            let time = player.diagnosticSnapshot()["item_elapsed"] as? Double ?? 0
+            if abs(time - 22) < 0.2 { break }; try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(player.diagnosticSnapshot()["item_elapsed"] as? Double ?? 0, 22, accuracy: 0.2)
+        XCTAssertFalse(player.playing)
+    }
+}

@@ -12,6 +12,15 @@ struct LyricsPlugin: Codable {
     var source: String
 }
 
+final class LyricsActivity: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = true
+    private var generation = 0
+    func set(_ value: Bool) { lock.lock(); defer { lock.unlock() }; if value != active { generation += 1 }; active = value }
+    func ticket() -> Int { lock.lock(); defer { lock.unlock() }; return generation }
+    func allows(_ ticket: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return active && ticket == generation }
+}
+
 enum LyricsNetwork {
     static func json(_ value: Any) -> String { String(data: (try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .withoutEscapingSlashes])) ?? Data("{}".utf8), encoding: .utf8) ?? "{}" }
     static func packet(_ bytes: Data) -> Data {
@@ -22,7 +31,8 @@ enum LyricsNetwork {
         out.append(contentsOf: bytes.map { $0 ^ key })
         return out
     }
-    static func request(_ q: [String: Any]) -> [String: Any] {
+    static func request(_ q: [String: Any], allowed: () -> Bool = { true }) -> [String: Any] {
+        guard allowed() else { return ["error": "歌词请求已取消"] }
         guard let raw = q["url"] as? String, let url = URL(string: raw), url.user == nil, url.password == nil,
               url.scheme == "https" || (url.scheme == "http" && url.host == "search.crintsoft.com") else { return ["error": "歌词接口仅支持 HTTPS；MiniLyrics 使用限定的 HTTP 服务"] }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
@@ -52,14 +62,15 @@ enum LyricsNetwork {
         if semaphore.wait(timeout: .now() + 12) == .timedOut { task.cancel(); return ["error": "歌词联网超时"] }
         return answer
     }
-    static func run(_ input: [String: Any]) -> [String: Any] {
+    static func run(_ input: [String: Any], allowed: @escaping () -> Bool = { true }) -> [String: Any] {
+        guard allowed() else { return ["error": "歌词请求已取消"] }
         guard let context = JSContext(), let runtimeURL = Bundle.main.url(forResource: "plugin-runtime", withExtension: "js", subdirectory: "Lyrics"),
               let runtime = try? String(contentsOf: runtimeURL, encoding: .utf8) else { return ["error": "JS 运行环境不可用"] }
         var count = 0
         let native: @convention(block) (String) -> String = { value in
             count += 1
             guard count <= 10, let data = value.data(using: .utf8), let q = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return json(["error": "请求次数过多或参数错误"]) }
-            return json(request(q))
+            return json(request(q, allowed: allowed))
         }
         let crypto: @convention(block) (String) -> String = { value in
             guard let data = value.data(using: .utf8), let q = try? JSONSerialization.jsonObject(with: data) as? [String: String],
@@ -97,6 +108,9 @@ final class LyricsBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     var ready = false
     var embedded = false
     var closed: () -> Void = {}
+    private let activity = LyricsActivity()
+    private var active = true
+    func setActive(_ value: Bool) { active = value; activity.set(value) }
     private let worker = DispatchQueue(label: "app.cloudmusic.lyrics", qos: .utility)
     private var folder: URL {
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Lyrics", isDirectory: true)
@@ -121,7 +135,7 @@ final class LyricsBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
         if let data = try? Data(contentsOf: cacheURL), let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { cache = value }
     }
     private func savePlugins() { if let data = try? JSONEncoder().encode(plugins) { try? data.write(to: folder.appendingPathComponent("plugins.json"), options: .atomic) } }
-    func call(_ method: String, _ value: Any = [:]) { guard ready else { return }; web?.evaluateJavaScript("window.AVSubLyrics." + method + "(" + LyricsNetwork.json(value) + ")", completionHandler: nil) }
+    func call(_ method: String, _ value: Any = [:]) { guard ready, active else { return }; web?.evaluateJavaScript("window.AVSubLyrics." + method + "(" + LyricsNetwork.json(value) + ")", completionHandler: nil) }
     func sendPlugins() { call("plugins", plugins.map { ["id": $0.id, "name": $0.name, "version": $0.version, "enabled": $0.enabled] as [String: Any] }) }
     func snapshot() {
         guard let t = MusicPlayer.shared.current else { return }
@@ -155,6 +169,7 @@ final class LyricsBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
         decisionHandler(navigationAction.request.url?.isFileURL == true ? .allow : .cancel)
     }
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard active else { return }
         guard let q = message.body as? [String: Any], let action = q["action"] as? String else { return }
         let player = MusicPlayer.shared
         switch action {
@@ -168,12 +183,14 @@ final class LyricsBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
             }
         case "request":
             let rid = q["rid"] as? String ?? ""
-            worker.async { var r = LyricsNetwork.request(q); r["rid"] = rid; DispatchQueue.main.async { self.call("response", r) } }
+            let activity = activity, ticket = activity.ticket()
+            worker.async { var r = LyricsNetwork.request(q, allowed: { activity.allows(ticket) }); r["rid"] = rid; DispatchQueue.main.async { self.call("response", r) } }
         case "pluginRequest":
             let rid = q["rid"] as? String ?? ""
             guard let plugin = plugins.first(where: { $0.id == q["id"] as? String && $0.enabled }) else { call("response", ["rid": rid, "error": "插件已停用"]); return }
             var input = q; input["source"] = plugin.source
-            worker.async { var r = LyricsNetwork.run(input); r["rid"] = rid; DispatchQueue.main.async { self.call("response", r) } }
+            let activity = activity, ticket = activity.ticket()
+            worker.async { var r = LyricsNetwork.run(input, allowed: { activity.allows(ticket) }); r["rid"] = rid; DispatchQueue.main.async { self.call("response", r) } }
         case "plugins": sendPlugins()
         case "import": importKey = q["key"] as? String ?? ""; pick("lrc")
         case "importPlugin": pick("js")
@@ -241,9 +258,10 @@ struct LyricsWebView: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "avsubLyrics")
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = context.coordinator; context.coordinator.web = web; context.coordinator.closed = close; context.coordinator.embedded=embedded
+        context.coordinator.setActive(active)
         if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Lyrics") { web.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent()) }
         return web
     }
-    func updateUIView(_ web: WKWebView, context: Context) { if active { context.coordinator.snapshot() } }
-    static func dismantleUIView(_ web: WKWebView, coordinator: LyricsBridge) { coordinator.ready = false; web.configuration.userContentController.removeScriptMessageHandler(forName: "avsubLyrics"); web.stopLoading() }
+    func updateUIView(_ web: WKWebView, context: Context) { context.coordinator.setActive(active); if active { context.coordinator.snapshot() } }
+    static func dismantleUIView(_ web: WKWebView, coordinator: LyricsBridge) { coordinator.setActive(false); coordinator.ready = false; web.configuration.userContentController.removeScriptMessageHandler(forName: "avsubLyrics"); web.stopLoading() }
 }

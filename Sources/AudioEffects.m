@@ -52,6 +52,11 @@ static void tapProcess(MTAudioProcessingTapRef tap, CMItemCount requested, MTAud
         float values[10]; for (int i=0;i<10;i++) values[i]=atomic_load(&globalBands[i]);
         CMEQConfigure(s->dsp,atomic_load(&globalEnabled),values,atomic_load(&globalGain)); s->revision=revision;
     }
+    // Flat/disabled EQ with zero gain needs no per-sample conversion or filtering.
+    if (CMEQIsBypassed(s->dsp)) {
+        if (s->identifier==atomic_load(&currentTap)) atomic_fetch_add(&processedFrames,(uint64_t)*framesOut);
+        return;
+    }
     unsigned baseChannel=0, bytes=s->format.mBitsPerChannel/8;
     bool isFloat=(s->format.mFormatFlags & kAudioFormatFlagIsFloat)!=0;
     for (UInt32 b=0;b<list->mNumberBuffers;b++) {

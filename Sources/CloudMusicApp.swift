@@ -28,7 +28,7 @@ struct RootView: View {
                         NavigationLink { EqualizerView() } label: { Label("均衡器与增益",systemImage:"slider.horizontal.3") }
                         NavigationLink { SettingsView(onChange:{serverRevision += 1}) } label: { Label("服务器与缓存",systemImage:"gearshape") }
                     }
-                    Section { Text("云音乐 AI · 1.2.0").foregroundStyle(.secondary) }
+                    Section { Text("云音乐 AI · 1.2.1").foregroundStyle(.secondary) }
                 }.navigationTitle("更多")
             }.tabItem { Label("更多",systemImage:"ellipsis") }
         }
@@ -91,7 +91,7 @@ struct LibraryView: View {
             if loading { ProgressView("正在连接曲库…") }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
             if section == "folders" {
-                Button("随机播放") { Task { do { try await MusicPlayer.shared.play(Library().random()) } catch { self.error = error.localizedDescription } } }
+                Button("随机播放") { Task { do { try await MusicPlayer.shared.play(Library().random()) } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } } } }
                 NavigationLink("收藏歌曲") { FavoritesView() }
             }
             ForEach(items) { value in
@@ -111,14 +111,14 @@ struct LibraryView: View {
         .task { if !loaded { await load() } }
         .refreshable { await load() }
     }
-    private func play(_ index: Int) { Task { do { try await MusicPlayer.shared.play(tracks, at: index) } catch { self.error = error.localizedDescription } } }
+    private func play(_ index: Int) { Task { do { try await MusicPlayer.shared.play(tracks, at: index) } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } } } }
     private func load() async {
         guard !loading else { return }; loading = true; error = ""
         defer { loading = false; loaded = true }
         do {
             if let item { (items, tracks) = try await Library().children(item) }
             else { items = try await Library().items(section) }
-        } catch { self.error = error.localizedDescription }
+        } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } }
     }
 }
 
@@ -137,8 +137,8 @@ struct TrackRow: View {
             if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.secondary) }
         }
         .contextMenu {
-            Button("下一首播放") { Task { do { try await MusicPlayer.shared.insert([track], next: true) } catch { self.error = error.localizedDescription } } }
-            Button("缓存到本机") { Task { do { try await AudioCache.shared.download(track, server: Credentials.load(), protect: MusicPlayer.shared.localURL); error = "已缓存" } catch { self.error = error.localizedDescription } } }
+            Button("下一首播放") { Task { do { try await MusicPlayer.shared.insert([track], next: true) } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } } } }
+            Button("缓存到本机") { Task { do { try await AudioCache.shared.download(track, server: Credentials.load(), protect: MusicPlayer.shared.localURL); error = "已缓存" } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } } } }
         }
     }
 }
@@ -166,8 +166,8 @@ struct FavoritesView: View {
     var body: some View {
         List {
             if !error.isEmpty { Text(error) }
-            ForEach(Array(tracks.enumerated()), id: \.element.key) { i, t in TrackRow(track: t) { Task { do { try await MusicPlayer.shared.play(tracks, at: i) } catch { self.error = error.localizedDescription } } } }
-        }.navigationTitle("收藏歌曲").task { do { tracks = try await Library().favorites() } catch { self.error = error.localizedDescription } }
+            ForEach(Array(tracks.enumerated()), id: \.element.key) { i, t in TrackRow(track: t) { Task { do { try await MusicPlayer.shared.play(tracks, at: i) } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } } } } }
+        }.navigationTitle("收藏歌曲").task { do { tracks = try await Library().favorites() } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } } }
     }
 }
 
@@ -180,14 +180,14 @@ struct SearchView: View {
         List {
             if !error.isEmpty { Text(error).foregroundStyle(.secondary) }
             ForEach(Array(tracks.enumerated()), id: \.element.key) { i, t in
-                TrackRow(track: t) { Task { do { try await MusicPlayer.shared.play(tracks, at: i) } catch { self.error = error.localizedDescription } } }
+                TrackRow(track: t) { Task { do { try await MusicPlayer.shared.play(tracks, at: i) } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } } } }
             }
         }.navigationTitle("搜索音乐").searchable(text: $query, prompt: "歌名或歌手，支持繁简体")
         .onSubmit(of: .search) {
             let mine = UUID(); request = mine
             Task {
                 do { let result = try await Library().search(query); if request == mine { tracks = result; error = result.isEmpty ? "没有找到歌曲" : "" } }
-                catch { if request == mine { self.error = error.localizedDescription } }
+                catch { if request == mine && !OperationCancellation.contains(error) { self.error = error.localizedDescription } }
             }
         }
     }
@@ -243,7 +243,7 @@ struct NowPlayingView: View {
         }
         .sheet(isPresented:$showQueue) {
             NavigationStack {
-                List(Array(player.queue.enumerated()),id:\.offset) { i,t in TrackRow(track:t) { Task { do { try await player.play(player.queue,at:i) } catch { player.error=error.localizedDescription } } } }
+                List(Array(player.queue.enumerated()),id:\.offset) { i,t in TrackRow(track:t) { Task { do { try await player.play(player.queue,at:i) } catch { player.report(error) } } } }
                 .navigationTitle("播放队列").toolbar { Button("完成") { showQueue=false } }
             }
         }
@@ -259,7 +259,7 @@ struct NowPlayingView: View {
             if !player.error.isEmpty {
                 HStack {
                     Text(player.error).font(.caption).foregroundStyle(.red).lineLimit(3)
-                    Button("重试") { Task { do { try await player.play(player.queue,at:player.index) } catch { player.error=error.localizedDescription } } }
+                    Button("重试") { Task { do { try await player.play(player.queue,at:player.index,resumeAt:player.elapsed) } catch { player.report(error) } } }
                 }
             }
             if player.current?.kind != "radio" {
@@ -339,6 +339,7 @@ struct SettingsView: View {
                     Text("关闭").tag(0); Text("256 MB").tag(256); Text("512 MB").tag(512); Text("1 GB").tag(1024); Text("2 GB").tag(2048)
                 }.onChange(of: cacheMB) { _, _ in Task { do { try await AudioCache.shared.trim(protect: MusicPlayer.shared.localURL); usage = await AudioCache.shared.usage() } catch { status = error.localizedDescription } } }
                 Text("已使用 \(usage / 1024 / 1024) MB；长按歌曲可缓存，超过上限自动清理最早使用的文件。")
+                Text("关闭表示不保留离线缓存。歌曲先完整缓冲到临时文件再播放，单首上限 64 MB，只预取下一首，换歌或停止后清理；电台保持直播。").font(.caption).foregroundStyle(.secondary)
                 Button("清理缓存") { Task { do { try await AudioCache.shared.clear(protect: MusicPlayer.shared.localURL); usage = await AudioCache.shared.usage() } catch { status = error.localizedDescription } } }
             }
             Section("封面与音效") {
@@ -352,7 +353,7 @@ struct SettingsView: View {
                 Text("Siri 音频接口由系统解析请求；服务器无法匹配或有多个版本时需要选择结果。")
                 Text("新应用与旧云音乐独立，需重新填写服务器。凭据保存在本机钥匙串。")
             }
-            Section("关于") { Text("云音乐 AI · 1.2.0\nSubsonic / OpenSubsonic 音乐播放器") }
+            Section("关于") { Text("云音乐 AI · 1.2.1\nSubsonic / OpenSubsonic 音乐播放器") }
         }.navigationTitle("设置").task { usage = await AudioCache.shared.usage() }
     }
 }

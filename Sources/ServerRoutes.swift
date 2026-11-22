@@ -40,7 +40,7 @@ struct ServerHTTPError: LocalizedError {
 
 enum ServerRetry {
     static func allowed(_ error: Error) -> Bool {
-        if error is CancellationError { return false }
+        if OperationCancellation.contains(error) { return false }
         if let http = error as? ServerHTTPError { return [408, 429].contains(http.status) || (500...599).contains(http.status) }
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain {

@@ -23,11 +23,12 @@ enum IntegrationFixture {
         default: throw MusicError("整合测试没有实现此服务器方法")
         }
     }
-    static func audio() throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(scrollPreview ? "cloud-music-scroll-integration.wav":"cloud-music-integration.wav")
+    static func audio(seconds: Int? = nil) throws -> URL {
+        let length = seconds ?? (scrollPreview ? 64 : 2)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("cloud-music-integration-\(length).wav")
         if !FileManager.default.fileExists(atPath: url.path) {
             // Two seconds of silence makes intent execution testable without music.
-            let frames = scrollPreview ? 1_024_000:32_000, count = UInt32(frames * 2)
+            let frames = length * 16_000, count = UInt32(frames * 2)
             var data = Data()
             func text(_ value: String) { data.append(contentsOf: value.utf8) }
             func u32(_ value: UInt32) { var v = value.littleEndian; withUnsafeBytes(of: &v) { data.append(contentsOf: $0) } }

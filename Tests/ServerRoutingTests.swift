@@ -51,7 +51,7 @@ final class ServerRoutingTests:XCTestCase {
         XCTAssertEqual(seen,[primary.address])
     }
     func testWrongPasswordAndCancellationDoNotSwitchServers() async throws {
-        let errors:[Error]=[MusicError("用户名或密码错误"), CancellationError(), ServerHTTPError(status:401)]
+        let errors:[Error]=[MusicError("用户名或密码错误"), CancellationError(), URLError(.cancelled), ServerHTTPError(status:401)]
         for error in errors {
             let router=ServerRouter(); var attempts=0
             do { _ = try await router.execute(configuration:configuration) { _ -> String in attempts+=1; throw error }; XCTFail("Expected failure") } catch {}
@@ -94,7 +94,7 @@ final class ServerRoutingTests:XCTestCase {
         let player=MusicPlayer.shared
         let track=Track(["id":"resume-test","title":"续播测试","duration":64])
         defer { player.stop() }
-        try await player.debugResumeLocal(IntegrationFixture.audio(),track:track,position:17)
+        try await player.debugResumeLocal(IntegrationFixture.audio(seconds:64),track:track,position:17)
         for _ in 0..<100 {
             if (player.diagnosticSnapshot()["time_control"] as? Int)==2 && player.elapsed>=17 { break }
             try await Task.sleep(for:.milliseconds(100))
@@ -102,6 +102,7 @@ final class ServerRoutingTests:XCTestCase {
         XCTAssertTrue(player.error.isEmpty,player.error)
         XCTAssertGreaterThanOrEqual(player.elapsed,17)
         XCTAssertLessThan(player.elapsed,22,"Restored playback must not restart at zero")
+        XCTAssertGreaterThanOrEqual(player.diagnosticSnapshot()["item_elapsed"] as? Double ?? 0,16.8)
         player.pause(); let paused=player.elapsed
         try await Task.sleep(for:.milliseconds(300))
         XCTAssertFalse(player.playing); XCTAssertEqual(player.elapsed,paused,accuracy:0.3)
