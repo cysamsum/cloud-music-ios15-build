@@ -1,6 +1,34 @@
 import XCTest
 
 final class PreviewTests:XCTestCase {
+    @MainActor func testFolderListCreationAndManualUpdatePreview() throws {
+        let app = XCUIApplication(); app.launchArguments = ["--integration-tests"]; app.launch()
+        app.buttons["library.folders"].tap()
+        app.buttons["音乐目录"].tap()
+        app.buttons["测试文件夹"].tap()
+        app.buttons["folder.create"].tap()
+        let name = app.textFields["folder.name"]; XCTAssertTrue(name.waitForExistence(timeout:10))
+        name.tap(); name.typeText("UI列表")
+        app.buttons["创建"].tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format:"label CONTAINS %@","已创建")).firstMatch.waitForExistence(timeout:10))
+        app.tabBars.buttons["列表"].tap()
+        // The generated list is visible beside server playlists, with a distinct source label.
+        let list = app.buttons.matching(NSPredicate(format:"label CONTAINS %@","UI列表")).firstMatch
+        XCTAssertTrue(list.waitForExistence(timeout:10)); list.tap()
+        app.buttons["folder.update"].tap()
+        XCTAssertTrue(app.navigationBars["更新预览"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.staticTexts["新增 0 首"].exists)
+        app.buttons["应用更新"].tap()
+        capture(app,"07-folder-playlist-update")
+    }
+    @MainActor func testDiagnosticVersionAndExportActionAreVisible() throws {
+        let app = XCUIApplication(); app.launchArguments = ["--integration-tests"]; app.launch()
+        app.tabBars.buttons["更多"].tap(); app.buttons["播放诊断与日志"].tap()
+        XCTAssertTrue(app.staticTexts["diagnostics.version"].waitForExistence(timeout:10))
+        XCTAssertTrue(app.staticTexts["diagnostics.version"].label.contains("1.2.2"))
+        XCTAssertTrue(app.staticTexts["diagnostics.version"].label.contains("DIAG-20261123-A"))
+        XCTAssertTrue(app.buttons["diagnostics.export"].exists)
+    }
     @MainActor func testThreeServerSettingsAndFailoverSwitch() throws {
         let app=XCUIApplication(); app.launchArguments=["--integration-tests"]; app.launch()
         app.tabBars.buttons["更多"].tap()

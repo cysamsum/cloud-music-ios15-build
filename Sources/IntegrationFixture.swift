@@ -18,6 +18,9 @@ enum IntegrationFixture {
         case "getRandomSongs": return ["randomSongs": ["song": [song]]]
         case "getStarred2": return ["starred2": ["song": [song]]]
         case "getPlaylists": return ["playlists": ["playlist": [["id": "fixture-list", "name": "测试列表"]]]]
+        case "getMusicFolders": return ["musicFolders":["musicFolder":[["id":1,"name":"音乐目录"]]]]
+        case "getIndexes": return ["indexes":["index":[["artist":[["id":"fixture-directory","name":"测试文件夹"]]]]]]
+        case "getMusicDirectory": return ["directory":["child":[song]]]
         case "getPlaylist": return ["playlist": ["entry": [song]]]
         case "getInternetRadioStations": return ["internetRadioStations": ["internetRadioStation": [["id": "fixture-radio", "name": "香港電台", "streamUrl": "https://radio.example.invalid/live"]]]]
         case "getPodcasts":

@@ -61,6 +61,7 @@ actor AudioCache {
         for url in files() where url != protect && !writing.contains(url.lastPathComponent) { try FileManager.default.removeItem(at: url) }
     }
     func retainComplete(_ song: PreparedSong, track: Track, server: Server, protect: URL?) throws -> URL? {
+        PlaybackDiagnostics.shared.record("cache_save_attempt",["track_key":PlaybackDiagnostics.identity(track.key),"kind":track.kind,"limit":limit,"used":usage(),"input_bytes":size(song.url),"local":song.url.isFileURL])
         guard limit > 0, track.kind == "song", song.url.isFileURL else { return nil }
         try Task.checkCancellation()
         if let existing = cached(track, server: server) { return existing }
@@ -76,6 +77,7 @@ actor AudioCache {
         try FileManager.default.copyItem(at: song.url, to: temporary)
         try Task.checkCancellation()
         try FileManager.default.moveItem(at: temporary, to: target)
+        PlaybackDiagnostics.shared.record("cache_saved",["track_key":PlaybackDiagnostics.identity(track.key),"bytes":bytes,"used":usage(),"limit":limit])
         return target
     }
     func download(_ track: Track, server: Server, protect: URL?) async throws {

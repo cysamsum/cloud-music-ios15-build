@@ -60,9 +60,22 @@ enum AlbumMatch {
             return AlbumCandidate(title:value["name"] as? String ?? "",artist:artist,album:album["name"] as? String ?? "",albumID:String(describing:id),songID:String(describing:value["id"] ?? ""),image:album["picUrl"] as? String ?? "",duration:duration)
         }
     }
+    static func brainzCandidates(_ root:[String:Any],byAlbum:Bool) -> [AlbumCandidate] {
+        Library.objects(root[byAlbum ? "releases":"recordings"]).flatMap { value -> [AlbumCandidate] in
+            let artist = Library.objects(value["artist-credit"]).compactMap { credit in
+                credit["name"] as? String ?? (credit["artist"] as? [String:Any])?["name"] as? String
+            }.joined(separator:"/")
+            let releases = byAlbum ? [value] : Library.objects(value["releases"])
+            return releases.compactMap { release in
+                guard let id = release["id"] as? String, let album = release["title"] as? String else { return nil }
+                return AlbumCandidate(title:value["title"] as? String ?? "",artist:artist,album:album,albumID:id,songID:value["id"] as? String ?? "",image:"",duration:((value["length"] as? NSNumber)?.doubleValue ?? 0)/1000)
+            }
+        }
+    }
 }
 
 struct AlbumArtwork { let image: UIImage; let source: String }
+private final class ArtworkBox: NSObject { let result:AlbumArtwork; init(_ result:AlbumArtwork) { self.result = result } }
 private actor ArtworkSlots {
     private var busy=0
     private var waiting:[CheckedContinuation<Void,Never>]=[]
@@ -73,43 +86,51 @@ actor ArtworkStore {
     static let shared=ArtworkStore()
     private let slots=ArtworkSlots()
     private var pending:[String:Task<AlbumArtwork?,Never>]=[:]
-    private let memory=NSCache<NSString,UIImage>()
+    private let memory=NSCache<NSString,ArtworkBox>()
     private let root:URL
     private let session:URLSession
-    init() {
-        root=FileManager.default.urls(for: .cachesDirectory,in: .userDomainMask)[0].appendingPathComponent("AlbumCovers",isDirectory:true)
+    private var nextBrainzRequest = Date.distantPast
+    init(directory:URL? = nil, session:URLSession? = nil) {
+        root=directory ?? FileManager.default.urls(for: .cachesDirectory,in: .userDomainMask)[0].appendingPathComponent("AlbumCovers",isDirectory:true)
         try? FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
         memory.totalCostLimit=12*1024*1024
         let config=URLSessionConfiguration.ephemeral; config.timeoutIntervalForRequest=6; config.timeoutIntervalForResource=15; config.urlCache=nil
-        session=URLSession(configuration:config)
+        self.session=session ?? URLSession(configuration:config)
     }
-    static func key(_ track:Track,server:Server) -> String {
-        let text=["2",server.identity,track.key,track.title,track.artist,track.album,track.cover].joined(separator:"|")
+    static func key(_ track:Track,server:Server,online:Bool = true) -> String {
+        let text=["3",online ? "online":"server",server.identity,track.key,track.title,track.artist,track.album,track.cover].joined(separator:"|")
         return SHA256.hash(data:Data(text.utf8)).map { String(format:"%02x",$0) }.joined()
     }
     func load(_ track:Track,server:Server,online:Bool,force:Bool=false) async -> AlbumArtwork? {
         #if DEBUG
         if IntegrationFixture.enabled { return nil }
         #endif
-        let key=Self.key(track,server:server), file=root.appendingPathComponent(key+".jpg"), miss=root.appendingPathComponent(key+".miss")
-        if force { memory.removeObject(forKey:key as NSString); try? FileManager.default.removeItem(at:file); try? FileManager.default.removeItem(at:miss) }
-        if let image=memory.object(forKey:key as NSString) { return AlbumArtwork(image:image,source:"已缓存封面") }
+        let online = online && track.kind == "song"
+        let key=Self.key(track,server:server,online:online), file=root.appendingPathComponent(key+".jpg"), miss=root.appendingPathComponent(key+".miss"), meta=root.appendingPathComponent(key+".source")
+        if force { memory.removeObject(forKey:key as NSString); try? FileManager.default.removeItem(at:file); try? FileManager.default.removeItem(at:miss); try? FileManager.default.removeItem(at:meta) }
+        if let cached=memory.object(forKey:key as NSString) { return cached.result }
         if let data=try? Data(contentsOf:file), let image=Self.decode(data) {
-            memory.setObject(image,forKey:key as NSString,cost:512*512*4)
+            let result = AlbumArtwork(image:image,source:(try? String(contentsOf:meta,encoding:.utf8)) ?? "已缓存封面")
+            memory.setObject(ArtworkBox(result),forKey:key as NSString,cost:512*512*4)
             try? FileManager.default.setAttributes([.modificationDate:Date()],ofItemAtPath:file.path)
-            return AlbumArtwork(image:image,source:"已缓存封面")
+            return result
         }
         let requestKey=key+(online ? ".online" : ".server")
         if let task=pending[requestKey] { return await task.value }
-        if !force, let date=(try? miss.resourceValues(forKeys:[.contentModificationDateKey]))?.contentModificationDate, Date().timeIntervalSince(date)<3600 { return nil }
+        if !force, let date=(try? miss.resourceValues(forKeys:[.contentModificationDateKey]))?.contentModificationDate, Date().timeIntervalSince(date)<3600 {
+            return online ? await load(track,server:server,online:false) : nil
+        }
         let task=Task { await slots.enter(); let result=await fetch(track,server:server,online:online,force:force); await slots.leave(); return result }
         pending[requestKey]=task
         let result=await task.value; pending[requestKey]=nil
         if let result, let data=result.image.jpegData(compressionQuality:0.88) {
             try? data.write(to:file,options:.atomic); try? FileManager.default.removeItem(at:miss)
-            memory.setObject(result.image,forKey:key as NSString,cost:512*512*4)
-        } else if online { try? Data().write(to:miss) }
-        trim(); return result
+            try? result.source.write(to:meta,atomically:true,encoding:.utf8)
+            memory.setObject(ArtworkBox(result),forKey:key as NSString,cost:512*512*4)
+        } else { try? Data().write(to:miss) }
+        trim()
+        if result == nil && online { return await load(track,server:server,online:false) }
+        return result
     }
     private static func decode(_ data:Data) -> UIImage? {
         guard let source=CGImageSourceCreateWithData(data as CFData,nil), let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
@@ -119,7 +140,9 @@ actor ArtworkStore {
     }
     private func publicData(_ url:URL,limit:Int) async throws -> Data {
         guard url.scheme=="https",url.user==nil,url.password==nil else { throw MusicError("封面接口地址无效") }
-        var request=URLRequest(url:url); request.setValue("https://music.163.com",forHTTPHeaderField:"Referer"); request.setValue("CloudMusicAI/1.1",forHTTPHeaderField:"User-Agent")
+        var request=URLRequest(url:url)
+        if url.host?.hasSuffix("163.com") == true { request.setValue("https://music.163.com",forHTTPHeaderField:"Referer") }
+        request.setValue("CloudMusicAI/1.2.2 (https://github.com/gdsamsum/cloud-music-siri-ios)",forHTTPHeaderField:"User-Agent")
         let (bytes,response)=try await session.bytes(for:request)
         guard (response as? HTTPURLResponse)?.statusCode==200,response.url?.scheme=="https",response.expectedContentLength<=Int64(limit) else { throw MusicError("封面请求失败") }
         var data=Data(); for try await byte in bytes { guard data.count<limit else { throw MusicError("封面数据过大") }; data.append(byte) }; return data
@@ -135,9 +158,13 @@ actor ArtworkStore {
     }
     private func fetch(_ track:Track,server:Server,online:Bool,force:Bool) async -> AlbumArtwork? {
         let library = server == Credentials.load() ? Library() : Library(server:server)
-        if !track.cover.isEmpty && (!force || track.kind != "song"),
+        if !online && !track.cover.isEmpty,
            let data=try? await library.coverData(track),let image=Self.decode(data) { return AlbumArtwork(image:image,source:"曲库服务器") }
         guard online,track.kind=="song" else { return nil }
+        if let result = await netease(track) { return result }
+        return await musicBrainz(track)
+    }
+    private func netease(_ track:Track) async -> AlbumArtwork? {
         var candidate=try? await search(track,byAlbum:true)
         if candidate==nil { candidate=try? await search(track,byAlbum:false) }
         guard let candidate else { return nil }
@@ -151,7 +178,37 @@ actor ArtworkStore {
         guard var c=URLComponents(string:address),c.scheme=="https" else { return nil }
         var items=c.queryItems ?? []; items.append(URLQueryItem(name:"param",value:"512y512")); c.queryItems=items
         guard let url=c.url,let data=try? await publicData(url,limit:3*1024*1024),let image=Self.decode(data) else { return nil }
+        PlaybackDiagnostics.shared.record("cover_matched",["provider":"netease","album":candidate.album,"track_id":PlaybackDiagnostics.identity(track.key)])
         return AlbumArtwork(image:image,source:"网易云音乐 · "+candidate.album)
+    }
+    private func musicBrainz(_ track:Track) async -> AlbumArtwork? {
+        let q = MusicQuery(track)
+        guard !q.artist.isEmpty else { return nil }
+        for byAlbum in [true,false] {
+            let name = byAlbum ? q.album : q.title
+            if name.isEmpty || (byAlbum && MusicText.normal(name) == MusicText.normal(q.artist)) { continue }
+            // Reserve a slot before suspending: the public service permits at most one request/second.
+            let when = max(Date(),nextBrainzRequest); nextBrainzRequest = when.addingTimeInterval(1.1)
+            let delay = when.timeIntervalSinceNow
+            if delay > 0 { try? await Task.sleep(for:.seconds(delay)) }
+            func literal(_ value:String) -> String { "\"" + value.replacingOccurrences(of:"\\",with:"\\\\").replacingOccurrences(of:"\"",with:"\\\"") + "\"" }
+            var url = URLComponents(string:"https://musicbrainz.org/ws/2/" + (byAlbum ? "release/":"recording/"))!
+            url.queryItems = [URLQueryItem(name:"query",value:(byAlbum ? "release:":"recording:") + literal(MusicText.simplify(name)) + " AND artist:" + literal(MusicText.simplify(q.artist))),URLQueryItem(name:"fmt",value:"json"),URLQueryItem(name:"limit",value:"20")]
+            guard let root = try? await json(url.url!) else { continue }
+            let candidates = AlbumMatch.brainzCandidates(root,byAlbum:byAlbum)
+            // Try another matching release when an edition has no scanned front cover.
+            var remaining = candidates
+            for _ in 0..<3 {
+                guard let best = AlbumMatch.best(remaining,track:track,byAlbum:byAlbum) else { break }
+                remaining.removeAll { $0.albumID == best.albumID }
+                guard UUID(uuidString:best.albumID) != nil, let cover = URL(string:"https://coverartarchive.org/release/\(best.albumID)/front-500"),
+                      let bytes = try? await publicData(cover,limit:3*1024*1024), let image = Self.decode(bytes) else { continue }
+                PlaybackDiagnostics.shared.record("cover_matched",["provider":"musicbrainz","album":best.album,"track_id":PlaybackDiagnostics.identity(track.key)])
+                return AlbumArtwork(image:image,source:"MusicBrainz / Cover Art Archive · " + best.album)
+            }
+        }
+        PlaybackDiagnostics.shared.record("cover_no_match",["title":q.title,"artist":q.artist,"album":q.album])
+        return nil
     }
     private func trim() {
         let files=(try? FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:[.fileSizeKey,.contentModificationDateKey])) ?? []

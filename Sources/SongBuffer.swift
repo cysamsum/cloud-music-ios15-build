@@ -73,11 +73,14 @@ actor SongBuffer {
     func prepare(_ url: URL, expectedDuration: Double) async throws -> PreparedSong {
         try Task.checkCancellation()
         if url.isFileURL { return PreparedSong(url: url, duration: expectedDuration, temporary: false) }
+        let bufferID = UUID().uuidString
+        PlaybackDiagnostics.shared.record("buffer_download_started",["buffer_id":bufferID,"expected_duration":expectedDuration,"endpoint_id":PlaybackDiagnostics.identity(url.host ?? "")])
         let guardrail = SongDownloadGuard(limit: Self.fileLimit)
         let downloaded: URL, response: URLResponse
         do {
             (downloaded, response) = try await session.download(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData), delegate: guardrail)
         } catch {
+            PlaybackDiagnostics.shared.record("buffer_download_failed",PlaybackDiagnostics.failure(error).merging(["buffer_id":bufferID,"limit_rejected":guardrail.reason != nil]) { _,new in new })
             if let reason = guardrail.reason { throw MusicError(reason) }
             throw error
         }
@@ -86,6 +89,7 @@ actor SongBuffer {
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard http.statusCode == 200 else { throw ServerHTTPError(status: http.statusCode) }
         let size = Int64(try downloaded.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+        PlaybackDiagnostics.shared.record("buffer_http_completed",["buffer_id":bufferID,"http_status":http.statusCode,"bytes":size,"expected_bytes":response.expectedContentLength,"mime":response.mimeType ?? "unknown"])
         try Self.validateSize(size, expected: response.expectedContentLength)
         let destination = root.appendingPathComponent(UUID().uuidString + ".mp3")
         try FileManager.default.moveItem(at: downloaded, to: destination)
@@ -95,8 +99,9 @@ actor SongBuffer {
             guard !(try await asset.loadTracks(withMediaType: .audio)).isEmpty else { throw MusicError("服务器返回的文件没有可播放音轨") }
             try Self.validateDuration(duration, expected: expectedDuration)
             try Task.checkCancellation()
+            PlaybackDiagnostics.shared.record("buffer_validated",["buffer_id":bufferID,"file_id":PlaybackDiagnostics.identity(destination.lastPathComponent),"actual_duration":duration,"expected_duration":expectedDuration,"bytes":size])
             return PreparedSong(url: destination, duration: duration, temporary: true)
-        } catch { try? FileManager.default.removeItem(at: destination); throw error }
+        } catch { PlaybackDiagnostics.shared.record("buffer_validation_failed",PlaybackDiagnostics.failure(error).merging(["buffer_id":bufferID]) { _,new in new }); try? FileManager.default.removeItem(at: destination); throw error }
     }
     static func validateSize(_ size: Int64, expected: Int64) throws {
         guard size > 0, size <= fileLimit else { throw MusicError("歌曲为空或超过 64 MB 临时缓冲上限") }

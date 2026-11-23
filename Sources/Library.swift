@@ -94,7 +94,7 @@ struct Track: Identifiable, Codable, Equatable, Hashable {
     var key: String { kind + ":" + id }
 }
 
-struct LibraryItem: Identifiable, Equatable {
+struct LibraryItem: Identifiable, Equatable, Codable {
     var id: String
     var title: String
     var subtitle: String = ""
@@ -226,7 +226,13 @@ struct Library {
         guard let j = r["song"] as? [String: Any] else { throw MusicError("歌曲不存在") }
         return Track(j)
     }
-    func playlist(_ id: String) async throws -> [Track] { try await tracks("getPlaylist", "playlist", "entry", ["id": id]) }
+    func playlist(_ id: String) async throws -> [Track] {
+        if id.hasPrefix(FolderPlaylist.prefix) {
+            guard let value = try await FolderPlaylistStore.shared.find(id, server: server) else { throw MusicError("本机文件夹列表不存在") }
+            return value.tracks
+        }
+        return try await tracks("getPlaylist", "playlist", "entry", ["id": id])
+    }
     func random() async throws -> [Track] { try await tracks("getRandomSongs", "randomSongs", "song", ["size": "50"]) }
     func favorites() async throws -> [Track] { try await tracks("getStarred2", "starred2", "song") }
     func items(_ section: String) async throws -> [LibraryItem] {
@@ -235,8 +241,11 @@ struct Library {
             let r = try await api("getMusicFolders")
             return Self.objects((r["musicFolders"] as? [String: Any])?["musicFolder"]).map { LibraryItem(id: String(describing: $0["id"] ?? ""), title: $0["name"] as? String ?? "曲库", kind: "folderRoot") }
         case "playlists":
-            let r = try await api("getPlaylists")
-            return Self.objects((r["playlists"] as? [String: Any])?["playlist"]).map { LibraryItem(id: $0["id"] as? String ?? "", title: $0["name"] as? String ?? "播放列表", kind: "playlist") }
+            let local = try await FolderPlaylistStore.shared.list(server: server).map(\.item)
+            do {
+                let r = try await api("getPlaylists")
+                return local + Self.objects((r["playlists"] as? [String: Any])?["playlist"]).map { LibraryItem(id: $0["id"] as? String ?? "", title: $0["name"] as? String ?? "播放列表", kind: "playlist") }
+            } catch { if local.isEmpty || OperationCancellation.contains(error) { throw error }; return local }
         case "radio":
             let r = try await api("getInternetRadioStations")
             return Self.objects((r["internetRadioStations"] as? [String: Any])?["internetRadioStation"]).map { LibraryItem(id: $0["id"] as? String ?? "", title: $0["name"] as? String ?? "电台", kind: "radio") }
@@ -248,7 +257,7 @@ struct Library {
     }
     func children(_ item: LibraryItem) async throws -> ([LibraryItem], [Track]) {
         switch item.kind {
-        case "playlist": return ([], try await playlist(item.id))
+        case "playlist", "folderPlaylist": return ([], try await playlist(item.id))
         case "radio":
             let r = try await api("getInternetRadioStations")
             return ([], Self.objects((r["internetRadioStations"] as? [String: Any])?["internetRadioStation"]).filter { $0["id"] as? String == item.id }.map { Track($0, kind: "radio") })
@@ -256,9 +265,16 @@ struct Library {
             return ([], try await podcastEpisodes(showID: item.id).map(\.track))
         case "folderRoot":
             let r = try await api("getIndexes", ["musicFolderId": item.id])
-            let indexes = Self.objects((r["indexes"] as? [String: Any])?["index"])
-            let items = indexes.flatMap { Self.objects($0["artist"]) }.map { LibraryItem(id: $0["id"] as? String ?? "", title: $0["name"] as? String ?? "目录", kind: "directory") }
-            return (items, [])
+            let root = r["indexes"] as? [String:Any] ?? [:]
+            let indexes = Self.objects(root["index"])
+            let directories = indexes.flatMap { Self.objects($0["artist"]) } + Self.objects(root["shortcut"])
+            let children = Self.objects(root["child"])
+            var seen = Set<String>()
+            let items = (directories + children.filter { $0["isDir"] as? Bool == true }).compactMap { value -> LibraryItem? in
+                guard let id = value["id"] as? String, !id.isEmpty, seen.insert(id).inserted else { return nil }
+                return LibraryItem(id:id,title:value["name"] as? String ?? value["title"] as? String ?? "目录",kind:"directory")
+            }
+            return (items, children.filter { $0["isDir"] as? Bool != true && $0["isVideo"] as? Bool != true }.map { Track($0) })
         default:
             let r = try await api("getMusicDirectory", ["id": item.id])
             let children = Self.objects((r["directory"] as? [String: Any])?["child"])

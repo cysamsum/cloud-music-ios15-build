@@ -6,6 +6,7 @@ struct CloudMusicApp: App {
     init() {
         UserDefaults.standard.register(defaults: ["cacheMB": 512,"autoAlbumCover":true,"streamBitRate":320])
         CloudMusicShortcuts.updateAppShortcutParameters()
+        PlaybackDiagnostics.shared.record("application_launch",RuntimeBuild.fields.merging(["podcast_metadata":RuntimeBuild.podcastMetadata]) { _,new in new })
     }
     var body: some Scene { WindowGroup { RootView() } }
 }
@@ -17,7 +18,7 @@ struct RootView: View {
     @Environment(\.scenePhase) private var phase
     var body: some View {
         TabView {
-            shell { LibraryView(title: "曲库", section: "folders") }.tabItem { Label("曲库", systemImage: "square.stack") }
+            shell { LibraryHomeView() }.tabItem { Label("曲库", systemImage: "square.stack") }
             shell { SearchView() }.tabItem { Label("搜索", systemImage: "magnifyingglass") }
             shell { LibraryView(title: "播放列表", section: "playlists") }.tabItem { Label("列表", systemImage: "music.note.list") }
             shell { LibraryView(title: "电台", section: "radio") }.tabItem { Label("电台", systemImage: "radio") }
@@ -27,8 +28,9 @@ struct RootView: View {
                     Section("音乐设置") {
                         NavigationLink { EqualizerView() } label: { Label("均衡器与增益",systemImage:"slider.horizontal.3") }
                         NavigationLink { SettingsView(onChange:{serverRevision += 1}) } label: { Label("服务器与缓存",systemImage:"gearshape") }
+                        NavigationLink { DiagnosticsView() } label: { Label("播放诊断与日志",systemImage:"waveform.path.ecg") }
                     }
-                    Section { Text("云音乐 AI · 1.2.1").foregroundStyle(.secondary) }
+                    Section { Text(RuntimeBuild.label).foregroundStyle(.secondary) }
                 }.navigationTitle("更多")
             }.tabItem { Label("更多",systemImage:"ellipsis") }
         }
@@ -76,6 +78,20 @@ struct RootView: View {
     }
 }
 
+struct LibraryHomeView: View {
+    var body: some View {
+        List {
+            Section("浏览音乐") {
+                NavigationLink { LibraryView(title:"文件夹",section:"folders") } label: { Label("文件夹",systemImage:"folder") }.accessibilityIdentifier("library.folders")
+                NavigationLink { LibraryView(title:"播放列表",section:"playlists") } label: { Label("播放列表",systemImage:"music.note.list") }
+                NavigationLink { FolderListsView() } label: { Label("文件夹生成的列表",systemImage:"folder.badge.gearshape") }.accessibilityIdentifier("library.folderLists")
+                NavigationLink("收藏歌曲") { FavoritesView() }
+                Button("随机播放") { Task { try? await MusicPlayer.shared.play(Library().random()) } }
+            }
+        }.navigationTitle("曲库")
+    }
+}
+
 struct LibraryView: View {
     let title: String
     var section: String = ""
@@ -85,18 +101,27 @@ struct LibraryView: View {
     @State private var loading = false
     @State private var error = ""
     @State private var loaded = false
+    @State private var creating = false
+    @State private var listName = ""
+    @State private var recursive = true
+    @State private var update:FolderPlaylistUpdate?
+    @State private var message = ""
 
     var body: some View {
         List {
             if loading { ProgressView("正在连接曲库…") }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
+            if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.secondary) }
             if section == "folders" {
                 Button("随机播放") { Task { do { try await MusicPlayer.shared.play(Library().random()) } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } } } }
                 NavigationLink("收藏歌曲") { FavoritesView() }
             }
             ForEach(items) { value in
                 NavigationLink { LibraryView(title: value.title, item: value) } label: {
-                    Label(value.title, systemImage: value.kind == "playlist" ? "music.note.list" : value.kind == "radio" ? "radio" : "folder")
+                    VStack(alignment:.leading) {
+                        Label(value.title, systemImage: value.kind.contains("Playlist") || value.kind == "playlist" ? "music.note.list" : value.kind == "radio" ? "radio" : "folder")
+                        if !value.subtitle.isEmpty { Text(value.subtitle).font(.caption).foregroundStyle(.secondary) }
+                    }
                 }
             }
             if !tracks.isEmpty {
@@ -108,8 +133,29 @@ struct LibraryView: View {
             if loaded && !loading && error.isEmpty && items.isEmpty && tracks.isEmpty { Text("这里还没有音频内容").foregroundStyle(.secondary) }
         }
         .navigationTitle(title)
-        .task { if !loaded { await load() } }
+        .task { if !loaded || section == "playlists" { await load() } }
         .refreshable { await load() }
+        .toolbar {
+            if let item, ["directory","folderRoot"].contains(item.kind) {
+                Button("创建文件夹列表") { listName = title; creating = true }.disabled(loading).accessibilityIdentifier("folder.create")
+            }
+            if item?.kind == "folderPlaylist" {
+                Button("扫描文件夹更新") { Task { await scanUpdate() } }.disabled(loading).accessibilityIdentifier("folder.update")
+            }
+        }
+        .sheet(isPresented:$creating) {
+            NavigationStack {
+                Form {
+                    TextField("列表名称",text:$listName).accessibilityIdentifier("folder.name")
+                    Toggle("包含子文件夹",isOn:$recursive)
+                    Text("扫描服务器目录里的 MP3 等音频，建立独立的本机列表。之后手动扫描即可同步新增和移除。此操作不修改服务器文件。")
+                }.navigationTitle("创建文件夹列表").toolbar {
+                    ToolbarItem(placement:.cancellationAction) { Button("取消") { creating = false } }
+                    ToolbarItem(placement:.confirmationAction) { Button("创建") { creating = false; Task { await createList() } }.disabled(listName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty) }
+                }
+            }
+        }
+        .sheet(item:$update) { value in FolderUpdateView(update:value) { Task { await applyUpdate(value) } } }
     }
     private func play(_ index: Int) { Task { do { try await MusicPlayer.shared.play(tracks, at: index) } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } } } }
     private func load() async {
@@ -119,6 +165,34 @@ struct LibraryView: View {
             if let item { (items, tracks) = try await Library().children(item) }
             else { items = try await Library().items(section) }
         } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } }
+    }
+    private func createList() async {
+        guard let item else { return }; loading = true; error = ""
+        defer { loading = false }
+        do {
+            let library = Library(), songs = try await library.folderSongs(item,recursive:recursive)
+            let value = FolderPlaylist(name:listName.trimmingCharacters(in:.whitespacesAndNewlines),serverIdentity:FolderPlaylistStore.scope(library.server),folder:item,recursive:recursive,tracks:songs)
+            try await FolderPlaylistStore.shared.save(value)
+            message = "已创建“\(value.name)”（\(songs.count) 首），可在曲库 → 文件夹生成的列表查看"
+            CloudMusicShortcuts.updateAppShortcutParameters()
+        } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } }
+    }
+    private func scanUpdate() async {
+        guard let item else { return }; loading = true; error = ""
+        defer { loading = false }
+        do {
+            let library = Library()
+            guard let saved = try await FolderPlaylistStore.shared.find(item.id,server:library.server) else { throw MusicError("列表不存在") }
+            update = FolderPlaylistUpdate(before:saved,tracks:try await library.folderSongs(saved.folder,recursive:saved.recursive))
+        } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } }
+    }
+    private func applyUpdate(_ value:FolderPlaylistUpdate) async {
+        do {
+            var saved = value.before; saved.tracks = value.tracks; saved.updated = Date()
+            try await FolderPlaylistStore.shared.save(saved)
+            tracks = saved.tracks; update = nil
+            message = "已更新：新增 \(value.added.count) 首，移除 \(value.removed.count) 首"
+        } catch { update = nil; self.error = error.localizedDescription }
     }
 }
 
@@ -145,7 +219,8 @@ struct TrackRow: View {
 
 struct Artwork: View {
     let track: Track
-    var onlineFallback=false
+    var onlineFallback=true
+    var showSource=false
     var revision=0
     @AppStorage("autoAlbumCover") private var autoCover=true
     @State private var result:AlbumArtwork?
@@ -153,7 +228,10 @@ struct Artwork: View {
         Group {
             if let result { Image(uiImage:result.image).resizable().scaledToFill() }
             else { placeholder }
-        }.clipped().task(id:ArtworkStore.key(track,server:Credentials.load())+"|\(onlineFallback)|\(autoCover)|\(revision)") {
+        }.clipped().overlay(alignment:.bottom) {
+            if showSource, let result { Text(result.source).font(.caption2).padding(6).background(.ultraThinMaterial,in:Capsule()).padding(8) }
+        }.task(id:ArtworkStore.key(track,server:Credentials.load())+"|\(onlineFallback)|\(autoCover)|\(revision)") {
+            result = nil
             result=await ArtworkStore.shared.load(track,server:Credentials.load(),online:onlineFallback && autoCover,force:revision>0)
         }
     }
@@ -220,7 +298,7 @@ struct NowPlayingView: View {
                     } else {
                         ScrollView(showsIndicators:false) {
                             VStack(spacing:22) {
-                                Artwork(track:t,onlineFallback:true,revision:coverRevision).aspectRatio(1,contentMode:.fit)
+                                Artwork(track:t,onlineFallback:true,showSource:true,revision:coverRevision).aspectRatio(1,contentMode:.fit)
                                     .clipShape(RoundedRectangle(cornerRadius:28)).shadow(color:.black.opacity(0.35),radius:22,y:12)
                                     .padding(.horizontal,8).padding(.top,14)
                                     .contextMenu { Button("重新匹配专辑封面") { coverRevision += 1 } }
@@ -240,6 +318,7 @@ struct NowPlayingView: View {
         .toolbar {
             ToolbarItem(placement:.topBarLeading) { Button { dismiss() } label: { Image(systemName:"chevron.down") }.accessibilityLabel("收起播放器") }
             ToolbarItem(placement:.topBarTrailing) { NavigationLink { EqualizerView() } label: { Image(systemName:"slider.horizontal.3") }.accessibilityLabel("均衡器与增益").accessibilityIdentifier("player.equalizer") }
+            ToolbarItem(placement:.topBarTrailing) { NavigationLink { DiagnosticsView() } label: { Image(systemName:"waveform.path.ecg") }.accessibilityLabel("播放诊断").accessibilityIdentifier("player.diagnostics") }
         }
         .sheet(isPresented:$showQueue) {
             NavigationStack {
@@ -256,6 +335,7 @@ struct NowPlayingView: View {
     }
     private var transport:some View {
         VStack(spacing:12) {
+            Text(player.playbackSourceDescription).font(.caption2).foregroundStyle(.secondary).accessibilityIdentifier("player.source")
             if !player.error.isEmpty {
                 HStack {
                     Text(player.error).font(.caption).foregroundStyle(.red).lineLimit(3)
@@ -337,9 +417,9 @@ struct SettingsView: View {
             }
             Section("本地音频缓存") {
                 Picker("大小上限", selection: $cacheMB) {
-                    Text("关闭").tag(0); Text("256 MB").tag(256); Text("512 MB").tag(512); Text("1 GB").tag(1024); Text("2 GB").tag(2048)
+                    Text("关闭").tag(0); Text("64 MB").tag(64); Text("128 MB").tag(128); Text("256 MB").tag(256); Text("512 MB").tag(512); Text("1 GB").tag(1024); Text("2 GB").tag(2048)
                 }.onChange(of: cacheMB) { _, _ in Task { do { try await AudioCache.shared.trim(protect: MusicPlayer.shared.localURL); usage = await AudioCache.shared.usage() } catch { status = error.localizedDescription } } }
-                Text("已使用 \(usage / 1024 / 1024) MB；播放歌曲会自动缓存，长按播客可下载；超过上限清理最早使用的文件。")
+                Text("已使用 \(ByteCountFormatter.string(fromByteCount:usage,countStyle:.file))（\(usage) 字节）；播放歌曲会自动缓存，长按播客可下载；超过上限清理最早使用的文件。")
                 Text(player.cacheStatus).font(.caption).foregroundStyle(.secondary)
                 Text("关闭表示不保留离线缓存。歌曲先完整缓冲到临时文件再播放，单首上限 64 MB，只预取下一首，换歌或停止后清理；电台保持直播。").font(.caption).foregroundStyle(.secondary)
                 Button("清理缓存") { Task { do { try await AudioCache.shared.clear(protect: MusicPlayer.shared.localURL); usage = await AudioCache.shared.usage() } catch { status = error.localizedDescription } } }
@@ -355,7 +435,8 @@ struct SettingsView: View {
                 Text("Siri 音频接口由系统解析请求；服务器无法匹配或有多个版本时需要选择结果。")
                 Text("新应用与旧云音乐独立，需重新填写服务器。凭据保存在本机钥匙串。")
             }
-            Section("关于") { Text("云音乐 AI · 1.2.1\nSubsonic / OpenSubsonic 音乐播放器") }
+            Section("播放诊断") { NavigationLink("版本核对、播放日志与捷径动作") { DiagnosticsView() } }
+            Section("关于") { Text(RuntimeBuild.label + "\nSubsonic / OpenSubsonic 音乐播放器") }
         }.navigationTitle("设置").task(id: player.cacheRevision) { usage = await AudioCache.shared.usage() }
     }
 }

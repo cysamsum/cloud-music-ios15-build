@@ -28,6 +28,7 @@ enum PlaybackClock {
     @Published var repeatQueue = false
     @Published var shuffle = false
     var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
+    var playbackSourceDescription: String { localURL == nil ? (player.currentItem == nil ? "尚未准备音频" : "网络流") : prepared?.temporary == true ? "完整临时文件" : "本地离线缓存" }
     private let player = AVPlayer()
     private var observer: Any?
     private var token = UUID()
@@ -49,6 +50,8 @@ enum PlaybackClock {
     private var artwork: UIImage?
     private var visible = UIApplication.shared.applicationState == .active
     private var lastCheckpoint = Date.distantPast
+    private var lastDiagnosticSample = Date.distantPast
+    private var lastTimelinePosition: Double?
     private(set) var localURL: URL?
     private(set) var sourceIdentity = ""
     #if DEBUG
@@ -62,15 +65,30 @@ enum PlaybackClock {
                 let status = self.player.timeControlStatus
                 self.buffering = self.wantedPlayback && (self.preparationTask != nil || self.pendingPosition != nil || status == .waitingToPlayAtSpecifiedRate)
                 self.playing = self.wantedPlayback && (self.buffering || status == .playing)
+                PlaybackDiagnostics.shared.record("player_time_control",self.diagnosticSnapshot())
                 self.monitorStall(); self.updateNowPlaying()
             }
         }
         notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
             Task { @MainActor in
                 guard let self, self.wantedPlayback, note.object as? AVPlayerItem === self.player.currentItem else { return }
-                await self.next()
+                PlaybackDiagnostics.shared.record("item_ended",self.diagnosticSnapshot())
+                await self.next(reason:"natural_end")
             }
         })
+        for name in [AVPlayerItem.newAccessLogEntryNotification, AVPlayerItem.newErrorLogEntryNotification, AVPlayerItem.playbackStalledNotification, AVPlayerItem.failedToPlayToEndTimeNotification, AVPlayerItem.timeJumpedNotification] {
+            notifications.append(NotificationCenter.default.addObserver(forName:name,object:nil,queue:.main) { [weak self] note in
+                Task { @MainActor in
+                    guard let self, note.object as? AVPlayerItem === self.player.currentItem else { return }
+                    var fields = self.diagnosticSnapshot()
+                    fields["notification"] = name.rawValue
+                    if let failure = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error { fields.merge(PlaybackDiagnostics.failure(failure)) { _,new in new } }
+                    if let event = self.player.currentItem?.errorLog()?.events.last { fields["stream_error_domain"] = event.errorDomain; fields["stream_error_status"] = event.errorStatusCode }
+                    if let event = self.player.currentItem?.accessLog()?.events.last { fields["bytes_transferred"] = event.numberOfBytesTransferred; fields["stall_count"] = event.numberOfStalls }
+                    PlaybackDiagnostics.shared.record("item_notification",fields)
+                }
+            })
+        }
         notifications.append(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.setVisible(false) }
         })
@@ -113,10 +131,18 @@ enum PlaybackClock {
     }
     private func setVisible(_ value: Bool) {
         visible = value; readProgress(publish: value); observeProgress()
+        PlaybackDiagnostics.shared.record(value ? "foreground" : "background",diagnosticSnapshot())
         if !value { savePosition() }
     }
     private func readProgress(publish: Bool) {
         guard let item = player.currentItem else { return }
+        let actual = item.currentTime().seconds
+        if pendingPosition == nil, !restoreInFlight, actual.isFinite {
+            if let old = lastTimelinePosition, actual < old - 2 { PlaybackDiagnostics.shared.record("unexpected_backward_jump",diagnosticSnapshot().merging(["previous_elapsed":old]) { _,new in new }) }
+            if duration > 0, actual > duration + 2, lastTimelinePosition == nil || (lastTimelinePosition ?? 0) <= duration + 2 { PlaybackDiagnostics.shared.record("time_exceeds_duration",diagnosticSnapshot()) }
+            lastTimelinePosition = actual
+        }
+        if Date().timeIntervalSince(lastDiagnosticSample) >= 30 { lastDiagnosticSample = Date(); PlaybackDiagnostics.shared.record("playback_sample",diagnosticSnapshot()) }
         if publish {
             if let prepared, prepared.duration > 0 { if abs(duration - prepared.duration) > 0.01 { duration = prepared.duration } }
             else if let value = player.currentItem?.duration.seconds, value.isFinite, value > 0, current?.kind != "radio" { duration = value }
@@ -135,9 +161,10 @@ enum PlaybackClock {
         let buffered = prefetched.flatMap { $0.key == track.key && $0.identity == server.identity ? $0 : nil }
         let discarded = prefetched; prefetched = nil
         let request = UUID(); token = request
+        PlaybackDiagnostics.shared.record("play_request",["request":request.uuidString,"title":track.title,"artist":track.artist,"track_key":PlaybackDiagnostics.identity(track.key),"previous_track":current.map { PlaybackDiagnostics.identity($0.key) } ?? "none","kind":track.kind,"selected":selected,"queue_count":tracks.count,"resume_at":resumeAt,"cache_mb":UserDefaults.standard.integer(forKey:"cacheMB")])
         preparationTask?.cancel(); preparationTask = nil; prefetchTask?.cancel(); prefetchTask = nil
         recoveryTask?.cancel(); recoveryTask = nil; stallTask?.cancel(); artworkTask?.cancel()
-        seekGeneration = UUID(); pendingPosition = nil; restoreInFlight = false
+        seekGeneration = UUID(); pendingPosition = nil; restoreInFlight = false; lastTimelinePosition = nil
         player.pause(); clearObserver(); itemObserver = nil; player.replaceCurrentItem(with: nil)
         let old = prepared; prepared = nil; await SongBuffer.shared.release(old)
         if buffered == nil { await SongBuffer.shared.release(discarded?.song) }
@@ -163,6 +190,7 @@ enum PlaybackClock {
             let result = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
             guard !Task.isCancelled, token == request, wantedPlayback else { await SongBuffer.shared.release(result.0); throw CancellationError() }
             preparationTask = nil; prepared = result.0; localURL = result.0.url.isFileURL ? result.0.url : nil
+            PlaybackDiagnostics.shared.record("source_prepared",["request":request.uuidString,"local":result.0.url.isFileURL,"temporary":result.0.temporary,"duration":result.0.duration,"endpoint_id":PlaybackDiagnostics.identity(result.1.identity)])
             if track.kind != "radio", result.0.duration > 0 { duration = result.0.duration }
             elapsed = PlaybackClock.position(resumeAt, duration: duration)
             attemptedRoutes.insert(result.1.address)
@@ -177,6 +205,7 @@ enum PlaybackClock {
             }
             prefetchNext(request: request, server: server)
         } catch {
+            PlaybackDiagnostics.shared.record("play_request_failed",PlaybackDiagnostics.failure(error).merging(["request":request.uuidString,"still_current":token == request]) { _,new in new })
             if token == request {
                 preparationTask = nil; wantedPlayback = false; player.pause(); playing = false; buffering = false
                 if !OperationCancellation.contains(error) { report(error) }
@@ -189,6 +218,7 @@ enum PlaybackClock {
         if IntegrationFixture.enabled { return try await Library().preparedSong(track) }
         #endif
         if await AudioCache.shared.limit > 0, let local = try await AudioCache.shared.playable(track, server: server) {
+            PlaybackDiagnostics.shared.record("cache_hit",["request":request.uuidString,"track_key":PlaybackDiagnostics.identity(track.key),"duration":local.duration])
             if token == request { cacheStatus = "正在使用已缓存的歌曲" }
             return (PreparedSong(url: local.url, duration: local.duration, temporary: false), server)
         }
@@ -201,6 +231,7 @@ enum PlaybackClock {
             }
             if token == request { cacheStatus = "离线缓存已关闭，仅保留当前播放和下一首临时缓冲" }
         } catch {
+            PlaybackDiagnostics.shared.record("automatic_cache_failed",PlaybackDiagnostics.failure(error).merging(["request":request.uuidString,"cache_limit":await AudioCache.shared.limit,"cache_usage":await AudioCache.shared.usage()]) { _,new in new })
             if OperationCancellation.contains(error) { throw error }
             if token == request { cacheStatus = (error as? MusicError)?.message ?? "离线缓存写入失败，本次使用临时缓冲" }
         }
@@ -221,7 +252,8 @@ enum PlaybackClock {
         }
     }
     private func installItem(url: URL, track: Track, position: Double, request: UUID) async throws {
-        seekGeneration = UUID(); restoreInFlight = false
+        seekGeneration = UUID(); restoreInFlight = false; lastTimelinePosition = nil
+        PlaybackDiagnostics.shared.record("install_item",["request":request.uuidString,"local":url.isFileURL,"position":position,"kind":track.kind])
         pendingPosition = track.kind != "radio" && position > 0 ? position : nil
         let asset = AVURLAsset(url: url, options: url.isFileURL ? [AVURLAssetPreferPreciseDurationAndTimingKey: true] : nil)
         let item = AVPlayerItem(asset: asset)
@@ -231,6 +263,8 @@ enum PlaybackClock {
         itemObserver = item.observe(\.status, options: [.new,.initial]) { [weak self] item,_ in
             Task { @MainActor in
                 guard let self, self.token == request, self.player.currentItem === item else { return }
+                var fields = self.diagnosticSnapshot(); if let error = item.error { fields.merge(PlaybackDiagnostics.failure(error)) { _,new in new } }
+                PlaybackDiagnostics.shared.record("item_status",fields)
                 if item.status == .failed { self.handleFailure(item.error ?? MusicError("服务器没有返回可播放音频")) }
                 else if item.status == .readyToPlay, let target = self.pendingPosition { self.finishResume(item: item, position: target, request: request) }
             }
@@ -244,10 +278,12 @@ enum PlaybackClock {
         guard !restoreInFlight else { return }
         restoreInFlight = true
         let seekID = seekGeneration, target = PlaybackClock.position(position, duration: duration)
+        PlaybackDiagnostics.shared.record("seek_started",["request":request.uuidString,"seek_id":seekID.uuidString,"requested":position,"target":target,"before":item.currentTime().seconds,"local":localURL != nil])
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor in
                 guard let self, self.token == request, self.seekGeneration == seekID, self.player.currentItem === item else { return }
-                self.restoreInFlight = false; self.pendingPosition = nil
+                self.restoreInFlight = false; self.pendingPosition = nil; self.lastTimelinePosition = nil
+                PlaybackDiagnostics.shared.record("seek_completed",self.diagnosticSnapshot().merging(["finished":finished,"target":target,"actual":item.currentTime().seconds,"seek_id":seekID.uuidString]) { _,new in new })
                 if finished {
                     self.elapsed = PlaybackClock.position(item.currentTime().seconds, duration: self.duration)
                     if self.wantedPlayback { self.player.play(); self.playing = true }
@@ -271,6 +307,7 @@ enum PlaybackClock {
         }
     }
     private func handleFailure(_ failure: Error) {
+        PlaybackDiagnostics.shared.record("failure_handler",diagnosticSnapshot().merging(PlaybackDiagnostics.failure(failure)) { _,new in new })
         guard !OperationCancellation.contains(failure), recoveryTask == nil else { return }
         guard wantedPlayback, localURL == nil, Credentials.loadConfiguration().automaticFailover, ServerRetry.allowed(failure), let track = current else {
             error = Self.failure(failure, stage: "播放失败"); wantedPlayback = false; player.pause(); playing = false; buffering = false; return
@@ -301,17 +338,20 @@ enum PlaybackClock {
         prefetchTask?.cancel(); let old = prefetched; prefetched = nil; await SongBuffer.shared.release(old?.song)
         prefetchNext(request: token, server: Credentials.load()); saveQueue()
     }
-    func next() async {
+    func next(reason: String = "user_or_shortcut") async {
+        PlaybackDiagnostics.shared.record("next_requested",diagnosticSnapshot().merging(["reason":reason]) { _,new in new })
         guard !queue.isEmpty else { return }
         let next = shuffle && queue.count > 1 ? queue.indices.filter { $0 != index }.randomElement()! : index + 1
         if next >= queue.count && !repeatQueue { pause(); return }
         do { try await play(queue, at: next % queue.count) } catch { report(error) }
     }
     func previous() async {
+        PlaybackDiagnostics.shared.record("previous_requested",diagnosticSnapshot())
         if elapsed > 3 { seek(0); return }
         do { try await play(queue, at: max(0, index - 1)) } catch { report(error) }
     }
     func resume() {
+        PlaybackDiagnostics.shared.record("resume_requested",diagnosticSnapshot())
         guard current != nil else { return }
         if player.currentItem == nil || player.currentItem?.status == .failed {
             let tracks = queue, selected = index, position = elapsed
@@ -323,6 +363,7 @@ enum PlaybackClock {
         catch { report(error); playing = false }
     }
     func pause() {
+        PlaybackDiagnostics.shared.record("pause_requested",diagnosticSnapshot())
         wantedPlayback = false; preparationTask?.cancel(); prefetchTask?.cancel(); stallTask?.cancel(); recoveryTask?.cancel(); recoveryTask = nil
         player.pause(); readProgress(publish: true); playing = false; buffering = false; updateNowPlaying(); saveQueue()
         // A completed prefetch may be reused; an in-flight one is cancelled above.
@@ -336,9 +377,10 @@ enum PlaybackClock {
     }
     func toggle() { playing ? pause() : resume() }
     func seek(_ seconds: Double) {
+        PlaybackDiagnostics.shared.record("seek_requested",diagnosticSnapshot().merging(["requested":seconds]) { _,new in new })
         guard current?.kind != "radio", let item = player.currentItem else { return }
         let target = PlaybackClock.position(seconds, duration: duration)
-        elapsed = target; seekGeneration = UUID(); restoreInFlight = false; pendingPosition = target
+        elapsed = target; seekGeneration = UUID(); restoreInFlight = false; pendingPosition = target; lastTimelinePosition = nil
         item.cancelPendingSeeks()
         if item.status == .readyToPlay { finishResume(item: item, position: target, request: token) }
         updateNowPlaying()
@@ -384,10 +426,22 @@ enum PlaybackClock {
         return "\(stage)（\(ns.domain) \(ns.code)）。请检查网络、音频格式或服务器转码。"
     }
     func diagnosticSnapshot() -> [String:Any] {
-        ["item_status": player.currentItem?.status.rawValue ?? -1, "time_control": player.timeControlStatus.rawValue,
+        let item = player.currentItem
+        var fields: [String:Any] = ["request":token.uuidString,"program_build":RuntimeBuild.tag,"title":current?.title ?? "", "track_key":current.map { PlaybackDiagnostics.identity($0.key) } ?? "none",
+         "source_mode":localURL == nil ? (item == nil ? "none" : "network_stream") : prepared?.temporary == true ? "temporary_file" : "offline_cache",
+         "item_status": item?.status.rawValue ?? -1, "time_control": player.timeControlStatus.rawValue,
          "elapsed": elapsed, "item_elapsed": player.currentItem?.currentTime().seconds ?? 0, "duration": duration,
          "playing": playing, "kind": current?.kind ?? "none", "local_buffer": localURL != nil,
-         "progress_interval": visible ? 1 : 30, "tap_status": CMGetAudioEffectsStatus(), "tap_frames": CMGetAudioEffectsFrames(), "error": error]
+         "progress_interval": visible ? 1 : 30, "tap_status": CMGetAudioEffectsStatus(), "tap_frames": CMGetAudioEffectsFrames(), "error": error,
+         "queue_index":index,"queue_count":queue.count,"wanted_playback":wantedPlayback,"player_rate":player.rate,"restore_in_flight":restoreInFlight,"cache_mb":UserDefaults.standard.integer(forKey:"cacheMB")]
+        fields["thermal_state"] = ProcessInfo.processInfo.thermalState.rawValue
+        fields["low_power_mode"] = ProcessInfo.processInfo.isLowPowerModeEnabled
+        fields["item_duration"] = item?.duration.seconds ?? 0
+        fields["seekable_ranges"] = item?.seekableTimeRanges.map { ["start":$0.timeRangeValue.start.seconds,"duration":$0.timeRangeValue.duration.seconds] } ?? []
+        fields["loaded_ranges"] = item?.loadedTimeRanges.map { ["start":$0.timeRangeValue.start.seconds,"duration":$0.timeRangeValue.duration.seconds] } ?? []
+        if let pendingPosition { fields["pending_seek"] = pendingPosition }
+        if let url = localURL { fields["file_id"] = PlaybackDiagnostics.identity(url.lastPathComponent); fields["file_exists"] = FileManager.default.fileExists(atPath:url.path); fields["file_bytes"] = (try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize) ?? 0 }
+        return fields
     }
     #if DEBUG
     func debugResumeLocal(_ url: URL, track: Track, position: Double) async throws {
