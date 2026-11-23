@@ -106,6 +106,7 @@ struct LibraryView: View {
     @State private var recursive = true
     @State private var update:FolderPlaylistUpdate?
     @State private var message = ""
+    @State private var managedFolder:FolderPlaylist?
 
     var body: some View {
         List {
@@ -139,7 +140,7 @@ struct LibraryView: View {
             if let item, ["directory","folderRoot"].contains(item.kind) {
                 Button("创建文件夹列表") { listName = title; creating = true }.disabled(loading).accessibilityIdentifier("folder.create")
             }
-            if item?.kind == "folderPlaylist" {
+            if managedFolder != nil {
                 Button("扫描文件夹更新") { Task { await scanUpdate() } }.disabled(loading).accessibilityIdentifier("folder.update")
             }
         }
@@ -148,7 +149,7 @@ struct LibraryView: View {
                 Form {
                     TextField("列表名称",text:$listName).accessibilityIdentifier("folder.name")
                     Toggle("包含子文件夹",isOn:$recursive)
-                    Text("扫描服务器目录里的 MP3 等音频，建立独立的本机列表。之后手动扫描即可同步新增和移除。此操作不修改服务器文件。")
+                    Text("扫描目录里的 MP3 等音频，在服务器建立独立播放列表。之后手动扫描更新歌曲增减，其他设备刷新列表即可读取。音频文件保留。")
                 }.navigationTitle("创建文件夹列表").toolbar {
                     ToolbarItem(placement:.cancellationAction) { Button("取消") { creating = false } }
                     ToolbarItem(placement:.confirmationAction) { Button("创建") { creating = false; Task { await createList() } }.disabled(listName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty) }
@@ -162,7 +163,10 @@ struct LibraryView: View {
         guard !loading else { return }; loading = true; error = ""
         defer { loading = false; loaded = true }
         do {
-            if let item { (items, tracks) = try await Library().children(item) }
+            if let item {
+                (items, tracks) = try await Library().children(item)
+                if ["playlist","folderPlaylist"].contains(item.kind) { managedFolder = try await Library().folderPlaylist(item.id) }
+            }
             else { items = try await Library().items(section) }
         } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } }
     }
@@ -171,9 +175,8 @@ struct LibraryView: View {
         defer { loading = false }
         do {
             let library = Library(), songs = try await library.folderSongs(item,recursive:recursive)
-            let value = FolderPlaylist(name:listName.trimmingCharacters(in:.whitespacesAndNewlines),serverIdentity:FolderPlaylistStore.scope(library.server),folder:item,recursive:recursive,tracks:songs)
-            try await FolderPlaylistStore.shared.save(value)
-            message = "已创建“\(value.name)”（\(songs.count) 首），可在曲库 → 文件夹生成的列表查看"
+            let value = try await library.createFolderPlaylist(name:listName.trimmingCharacters(in:.whitespacesAndNewlines),folder:item,recursive:recursive,tracks:songs)
+            message = "已创建服务器列表“\(value.name)”（\(songs.count) 首），其他设备刷新列表后可见"
             CloudMusicShortcuts.updateAppShortcutParameters()
         } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } }
     }
@@ -182,16 +185,16 @@ struct LibraryView: View {
         defer { loading = false }
         do {
             let library = Library()
-            guard let saved = try await FolderPlaylistStore.shared.find(item.id,server:library.server) else { throw MusicError("列表不存在") }
+            guard let saved = try await library.folderPlaylist(item.id) else { throw MusicError("服务器列表没有文件夹关联") }
             update = FolderPlaylistUpdate(before:saved,tracks:try await library.folderSongs(saved.folder,recursive:saved.recursive))
         } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } }
     }
     private func applyUpdate(_ value:FolderPlaylistUpdate) async {
         do {
-            var saved = value.before; saved.tracks = value.tracks; saved.updated = Date()
-            try await FolderPlaylistStore.shared.save(saved)
+            let saved = try await Library().replaceFolderPlaylist(value.before,tracks:value.tracks)
             tracks = saved.tracks; update = nil
-            message = "已更新：新增 \(value.added.count) 首，移除 \(value.removed.count) 首"
+            managedFolder = saved
+            message = "服务器已确认更新：新增 \(value.added.count) 首，移除 \(value.removed.count) 首"
         } catch { update = nil; self.error = error.localizedDescription }
     }
 }

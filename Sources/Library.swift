@@ -118,6 +118,9 @@ final class HTTPClient: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     }
     func data(_ url: URL, limit: Int = 8 * 1024 * 1024, timeout: TimeInterval = 20) async throws -> Data {
         var request = URLRequest(url: url); request.timeoutInterval = timeout
+        return try await data(request,limit:limit)
+    }
+    func data(_ request:URLRequest,limit:Int = 8 * 1024 * 1024) async throws -> Data {
         let (bytes, response) = try await session.bytes(for: request)
         guard let r = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard (200..<300).contains(r.statusCode) else { throw ServerHTTPError(status: r.statusCode) }
@@ -136,6 +139,7 @@ struct Library {
     private var routeConfiguration: ServerConfiguration?
     #if DEBUG
     var requestOverride: ((String, [String:String]) async throws -> [String:Any])?
+    var mutationOverride: ((String,[String:String],[URLQueryItem]) async throws -> [String:Any])?
     init(server: Server, request: @escaping (String, [String:String]) async throws -> [String:Any]) { self.server=server; requestOverride=request }
     #endif
     init() { let value = Credentials.loadConfiguration(); server = value.primary; routeConfiguration = value }
@@ -155,6 +159,9 @@ struct Library {
     }
     static func request(_ server: Server, _ method: String, _ params: [String:String] = [:], timeout: TimeInterval = 20) async throws -> [String:Any] {
         let data = try await HTTPClient.shared.data(server.url(method, params), timeout: timeout)
+        return try decodeResponse(data)
+    }
+    static func decodeResponse(_ data:Data) throws -> [String:Any] {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let r = root["subsonic-response"] as? [String: Any] else { throw MusicError("服务器没有返回 Subsonic 数据") }
         guard r["status"] as? String == "ok" else {
@@ -199,6 +206,40 @@ struct Library {
         if let routeConfiguration { return try await ServerRouter.shared.execute(configuration: routeConfiguration, operation: operation) }
         return try await operation(server)
     }
+    static func playlistRequest(server:Server,method:String,params:[String:String],repeated:[URLQueryItem],formPost:Bool) throws -> URLRequest {
+        var c = URLComponents(url:try server.url(method,params),resolvingAgainstBaseURL:false)!
+        c.queryItems = (c.queryItems ?? []) + repeated
+        c.percentEncodedQuery = c.percentEncodedQuery?.replacingOccurrences(of:"+",with:"%2B")
+        let body = c.percentEncodedQuery
+        if formPost { c.query = nil }
+        guard let url = c.url else { throw MusicError("无法构建播放列表请求") }
+        var request = URLRequest(url:url); request.httpMethod = "POST"; request.timeoutInterval = 30
+        if formPost { request.httpBody = body?.data(using:.utf8); request.setValue("application/x-www-form-urlencoded",forHTTPHeaderField:"Content-Type") }
+        return request
+    }
+    func mutatePlaylist(_ method:String,_ params:[String:String],_ repeated:[URLQueryItem] = []) async throws -> [String:Any] {
+        guard ["createPlaylist","updatePlaylist"].contains(method) else { throw MusicError("不支持的播放列表操作") }
+        #if DEBUG
+        if let mutationOverride { return try await mutationOverride(method,params,repeated) }
+        if IntegrationFixture.enabled { return try IntegrationFixture.mutatePlaylist(method,params,repeated) }
+        #endif
+        // Route only the read-only probe. Never retry a mutation on another endpoint.
+        let endpoint:Server
+        if let configuration = routeConfiguration {
+            endpoint = try await ServerRouter.shared.execute(configuration:configuration) { value in
+                _ = try await Self.request(value,"ping",timeout:6); return value
+            }
+        } else { endpoint = server }
+        var request = try Self.playlistRequest(server:endpoint,method:method,params:params,repeated:repeated,formPost:false)
+        if (request.url?.absoluteString.utf8.count ?? 0) > 6000 {
+            let extensions = try? await Self.request(endpoint,"getOpenSubsonicExtensions")
+            guard Self.objects(extensions?["openSubsonicExtensions"]).contains(where:{ $0["name"] as? String == "formPost" }) else {
+                throw MusicError("此服务器未声明支持大歌单表单请求，请选择更小的文件夹；尚未发送本次歌单写入")
+            }
+            request = try Self.playlistRequest(server:endpoint,method:method,params:params,repeated:repeated,formPost:true)
+        }
+        return try Self.decodeResponse(await HTTPClient.shared.data(request))
+    }
     static func objects(_ value: Any?) -> [[String: Any]] { value as? [[String: Any]] ?? [] }
     func tracks(_ method: String, _ key: String, _ child: String, _ params: [String: String] = [:], kind: String = "song") async throws -> [Track] {
         let r = try await api(method, params)
@@ -226,13 +267,7 @@ struct Library {
         guard let j = r["song"] as? [String: Any] else { throw MusicError("歌曲不存在") }
         return Track(j)
     }
-    func playlist(_ id: String) async throws -> [Track] {
-        if id.hasPrefix(FolderPlaylist.prefix) {
-            guard let value = try await FolderPlaylistStore.shared.find(id, server: server) else { throw MusicError("本机文件夹列表不存在") }
-            return value.tracks
-        }
-        return try await tracks("getPlaylist", "playlist", "entry", ["id": id])
-    }
+    func playlist(_ id: String) async throws -> [Track] { try await tracks("getPlaylist", "playlist", "entry", ["id": id]) }
     func random() async throws -> [Track] { try await tracks("getRandomSongs", "randomSongs", "song", ["size": "50"]) }
     func favorites() async throws -> [Track] { try await tracks("getStarred2", "starred2", "song") }
     func items(_ section: String) async throws -> [LibraryItem] {
@@ -241,11 +276,10 @@ struct Library {
             let r = try await api("getMusicFolders")
             return Self.objects((r["musicFolders"] as? [String: Any])?["musicFolder"]).map { LibraryItem(id: String(describing: $0["id"] ?? ""), title: $0["name"] as? String ?? "曲库", kind: "folderRoot") }
         case "playlists":
-            let local = try await FolderPlaylistStore.shared.list(server: server).map(\.item)
-            do {
-                let r = try await api("getPlaylists")
-                return local + Self.objects((r["playlists"] as? [String: Any])?["playlist"]).map { LibraryItem(id: $0["id"] as? String ?? "", title: $0["name"] as? String ?? "播放列表", kind: "playlist") }
-            } catch { if local.isEmpty || OperationCancellation.contains(error) { throw error }; return local }
+            let r = try await api("getPlaylists")
+            return Self.objects((r["playlists"] as? [String: Any])?["playlist"]).map {
+                LibraryItem(id:$0["id"] as? String ?? "",title:$0["name"] as? String ?? "播放列表",subtitle:FolderPlaylist.source($0["comment"] as? String) == nil ? "":"服务器文件夹列表",kind:FolderPlaylist.source($0["comment"] as? String) == nil ? "playlist":"folderPlaylist")
+            }
         case "radio":
             let r = try await api("getInternetRadioStations")
             return Self.objects((r["internetRadioStations"] as? [String: Any])?["internetRadioStation"]).map { LibraryItem(id: $0["id"] as? String ?? "", title: $0["name"] as? String ?? "电台", kind: "radio") }

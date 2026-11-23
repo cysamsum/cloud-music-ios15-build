@@ -21,24 +21,41 @@ final class FolderPlaylistTests:XCTestCase {
         let recursive = try await library.folderSongs(folder,recursive:true)
         XCTAssertEqual(direct.map(\.id),["s1"]); XCTAssertEqual(recursive.map(\.id),["s1","s2"])
     }
-    func testPreviewPersistenceAndServerIsolation() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at:root) }
-        let store = FolderPlaylistStore(file:root.appendingPathComponent("lists.json"))
-        let a = Track(["id":"a","title":"旧歌"]), b = Track(["id":"b","title":"保留"]), c = Track(["id":"c","title":"新增"])
-        let list = FolderPlaylist(name:"目录歌单",serverIdentity:FolderPlaylistStore.scope(server),folder:LibraryItem(id:"dir",title:"目录",kind:"directory"),recursive:true,tracks:[a,b])
-        try await store.save(list)
+    func testServerPlaylistCreationAndReplacementAreVisibleToAnotherClient() async throws {
+        let backend = FolderPlaylistBackend()
+        var library = Library(server:server,request:backend.read)
+        library.mutationOverride = backend.write
+        let a = Track(["id":"a"]), b = Track(["id":"b"]), c = Track(["id":"c"])
+        let list = try await library.createFolderPlaylist(name:"目录歌单",folder:LibraryItem(id:"dir",title:"目录",kind:"directory"),recursive:true,tracks:[a,b])
+        XCTAssertEqual(list.tracks.map(\.id),["a","b"])
         let diff = FolderPlaylistUpdate(before:list,tracks:[b,c])
         XCTAssertEqual(diff.added.map(\.id),["c"]); XCTAssertEqual(diff.removed.map(\.id),["a"])
-        let before = try await store.find(list.id,server:server)
-        XCTAssertEqual(before?.tracks,[a,b],"A preview must not overwrite saved content")
-        let other = try await store.list(server:Server(address:server.address,username:"another-account"))
-        XCTAssertTrue(other.isEmpty)
-        var updated = list; updated.tracks = diff.tracks; try await store.save(updated)
-        let reloaded = try await FolderPlaylistStore(file:root.appendingPathComponent("lists.json")).find(list.id,server:server)
-        XCTAssertEqual(reloaded?.tracks,[b,c])
-        let json = try String(contentsOf:root.appendingPathComponent("lists.json"),encoding:.utf8)
-        XCTAssertFalse(json.contains(server.address)); XCTAssertFalse(json.contains("another-account"))
+        XCTAssertEqual(backend.ids,["a","b"],"Preview must not write the server")
+        _ = try await library.replaceFolderPlaylist(list,tracks:diff.tracks)
+        let otherClient = Library(server:server,request:backend.read)
+        let remote = try await otherClient.folderPlaylist(list.id)
+        XCTAssertEqual(remote?.tracks.map(\.id),["b","c"])
+        XCTAssertEqual(remote?.folder.id,"dir"); XCTAssertEqual(remote?.recursive,true)
+        let empty = try await library.replaceFolderPlaylist(try XCTUnwrap(remote),tracks:[])
+        XCTAssertTrue(empty.tracks.isEmpty)
+    }
+    func testConcurrentServerEditIsDetectedBeforeOverwrite() async throws {
+        let backend = FolderPlaylistBackend()
+        var library = Library(server:server,request:backend.read); library.mutationOverride = backend.write
+        let saved = try await library.createFolderPlaylist(name:"歌单",folder:LibraryItem(id:"dir",title:"目录",kind:"directory"),recursive:false,tracks:[Track(["id":"a"])])
+        backend.ids.append("edited-on-other-device")
+        let writes = backend.writes
+        do { _ = try await library.replaceFolderPlaylist(saved,tracks:[]); XCTFail("Must reject stale preview") } catch {}
+        XCTAssertEqual(backend.writes,writes); XCTAssertEqual(backend.ids,["a","edited-on-other-device"])
+    }
+    func testRepeatedSongIDsAndFormEncodingRetainOrderAndDoNotLeakToURLBodyMode() throws {
+        let items = ["a+b","two & three"].map { URLQueryItem(name:"songId",value:$0) }
+        let request = try Library.playlistRequest(server:server,method:"createPlaylist",params:["playlistId":"list"],repeated:items,formPost:true)
+        XCTAssertNil(request.url?.query); XCTAssertEqual(request.httpMethod,"POST")
+        let body = try XCTUnwrap(String(data:try XCTUnwrap(request.httpBody),encoding:.utf8))
+        let values = try XCTUnwrap(URLComponents(string:"https://example.org/?" + body)?.queryItems)
+        XCTAssertEqual(values.filter { $0.name == "songId" }.compactMap(\.value),["a+b","two & three"])
+        XCTAssertEqual(FolderPlaylist.source("unrelated playlist comment"),nil)
     }
     func testFailedSubfolderScanCannotProducePartialReplacement() async throws {
         let library = Library(server:server) { _,params in
@@ -47,5 +64,25 @@ final class FolderPlaylistTests:XCTestCase {
         }
         do { _ = try await library.folderSongs(LibraryItem(id:"root",title:"目录",kind:"directory"),recursive:true); XCTFail("Incomplete scan must fail") }
         catch { XCTAssertEqual((error as? URLError)?.code,.timedOut) }
+    }
+}
+
+private final class FolderPlaylistBackend {
+    var ids:[String] = [], comment = "", name = ""
+    var writes = 0
+    func read(_ method:String,_ params:[String:String]) async throws -> [String:Any] {
+        if method == "getPlaylist" { return ["playlist":["id":"remote-list","name":name,"comment":comment,"entry":ids.map { ["id":$0] }]] }
+        if method == "getPlaylists" { return ["playlists":["playlist":[["id":"remote-list","name":name,"comment":comment]]]] }
+        throw MusicError("Unexpected read")
+    }
+    func write(_ method:String,_ params:[String:String],_ repeated:[URLQueryItem]) async throws -> [String:Any] {
+        writes += 1
+        if method == "createPlaylist" {
+            if let name = params["name"] { self.name = name }
+            ids = repeated.filter { $0.name == "songId" }.compactMap(\.value)
+            return ["playlist":["id":"remote-list"]]
+        }
+        if method == "updatePlaylist" { comment = params["comment"] ?? comment; return [:] }
+        throw MusicError("Unexpected write")
     }
 }
