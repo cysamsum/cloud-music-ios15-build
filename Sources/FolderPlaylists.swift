@@ -105,7 +105,7 @@ struct FolderListsView: View {
             ForEach(lists) { value in NavigationLink { LibraryView(title:value.name,item:value.item) } label: { Label(value.name + " · \(value.tracks.count) 首",systemImage:"folder.badge.gearshape") } }
         }.navigationTitle("文件夹生成的列表").task { await load() }.refreshable { await load() }
     }
-    private func load() async { do { lists = try await Library().folderPlaylists() } catch { self.error = error.localizedDescription } }
+    private func load() async { do { lists = try await Library().folderPlaylists(); error = "" } catch { if !OperationCancellation.contains(error) { self.error = error.localizedDescription } } }
 }
 
 struct FolderUpdateView: View {

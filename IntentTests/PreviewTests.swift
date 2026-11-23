@@ -27,7 +27,10 @@ final class PreviewTests:XCTestCase {
         XCTAssertTrue(app.staticTexts["diagnostics.version"].waitForExistence(timeout:10))
         XCTAssertTrue(app.staticTexts["diagnostics.version"].label.contains("1.2.2"))
         XCTAssertTrue(app.staticTexts["diagnostics.version"].label.contains("DIAG-20261123-A"))
-        XCTAssertTrue(app.buttons["diagnostics.export"].exists)
+        let export = app.buttons["diagnostics.export"]
+        for _ in 0..<5 { if export.exists && export.isHittable { break }; app.swipeUp() }
+        XCTAssertTrue(export.exists && export.isHittable)
+        capture(app,"08-playback-diagnostics")
     }
     @MainActor func testThreeServerSettingsAndFailoverSwitch() throws {
         let app=XCUIApplication(); app.launchArguments=["--integration-tests"]; app.launch()
