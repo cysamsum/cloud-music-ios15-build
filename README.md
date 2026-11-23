@@ -1,5 +1,14 @@
 # 云音乐 AI
 
+## iOS 15 兼容分支
+
+`codex/ios15-compat` 基于 1.2.2，版本 1.2.2/build 7，最低系统 iOS 15.0，目标 iOS 15.8。以 `LEGACY_IOS15` 排除 AppIntents/MediaIntents 和其叠加框架，目录与队列仍复用已测试的业务逻辑；不提供新版 Siri AI/原生 App Intents 捷径动作。导航改为 NavigationView，替换新系统占位组件、onChange 双参数和 Duration 睡眠调用。均衡器在普通歌曲使用传统分轨 tap；iOS 15 没有新版直播 whole-mix 音效接口，电台保留原声播放。播放、JS 歌词/LRC、联网专辑封面、缓存、多地址回退、播客、服务器文件夹歌单及诊断保留。
+
+兼容版使用 `Scripts/package_legacy.py`，检查 Info.plist 和每个 arm64 Mach-O 的真实最低系统版本，同时拒绝新版 Siri 框架依赖和新版 whole-mix 符号。不能用修改原包最低版本号代替重新编译。程序标记为 `DIAG-IOS15-20261123-1.2.2`。
+
+构建：`xcodegen generate` 后以 Release、iphoneos、`CODE_SIGNING_ALLOWED=NO`、`CLOUD_MUSIC_BUNDLE_ID=com.ios.husk` 编译。构建环境仍需 Xcode；GitHub 当前账户账单限制已阻止任务启动，尚未产生通过编译的兼容 IPA。最终结果必须以实际产物及审计为准。
+
+
 ## 1.2.2：封面、文件夹列表与播放诊断
 
 - 曲库首页分别提供文件夹、播放列表、文件夹生成的列表、收藏与随机播放。目录浏览使用 Subsonic `getIndexes/getMusicDirectory`，包括根目录散落歌曲和快捷目录。服务器只提供虚拟目录时，App 展示服务器返回的结构。
