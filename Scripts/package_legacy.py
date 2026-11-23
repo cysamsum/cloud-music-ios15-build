@@ -38,7 +38,7 @@ def audit_macho(path):
             assert struct.unpack_from('<I', data, offset+16)[0] == 0, 'Encrypted executable'
         offset += size
     assert minimum and minimum <= (15,8,0), f'Actual binary requires {minimum}'
-    assert not any('/AppIntents.framework/' in n or '/MediaIntents.framework/' in n for n in strong+weak), 'New Siri frameworks leaked into legacy build'
+    assert not any('AppIntents' in n or 'MediaIntents' in n for n in strong+weak), 'New Siri frameworks leaked into legacy build'
     assert b'_MTAudioProcessingTapCreateWithPreferredFormat\0' not in data
     assert b'_AVAudioMixInputParametersTrackMixID\0' not in data
     return {'file':str(path.relative_to(app)), 'minimum_ios':'.'.join(map(str,minimum)), 'strong_dependencies':strong, 'weak_dependencies':weak}
