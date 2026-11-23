@@ -94,7 +94,7 @@ final class PlaybackTests:XCTestCase {
         player.play()
         for _ in 0..<80 {
             if player.currentTime().seconds>0.05 || baseline.status == .failed { break }
-            try await Task.sleep(for:.milliseconds(100))
+            try await Task.sleep(nanoseconds: 100000000)
         }
         print("AudioBaseline: status=\(baseline.status.rawValue) time=\(player.currentTime().seconds) control=\(player.timeControlStatus.rawValue) error=\(String(describing:baseline.error))")
         XCTAssertNotEqual(baseline.status,.failed,"The fixture must decode before checking an audio-output limitation")
@@ -107,7 +107,7 @@ final class PlaybackTests:XCTestCase {
         for _ in 0..<120 {
             if CMGetAudioEffectsFrames()>0 { break }
             if item.status == .failed { XCTFail("AVPlayer failed: \(String(describing:item.error))"); break }
-            try await Task.sleep(for:.milliseconds(100))
+            try await Task.sleep(nanoseconds: 100000000)
         }
         XCTAssertGreaterThan(CMGetAudioEffectsFrames(),0,"The equalizer must process decoded audio, not only attach metadata")
         XCTAssertEqual(CMGetAudioEffectsStatus(),1)

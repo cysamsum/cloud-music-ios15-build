@@ -190,7 +190,7 @@ actor ArtworkStore {
             // Reserve a slot before suspending: the public service permits at most one request/second.
             let when = max(Date(),nextBrainzRequest); nextBrainzRequest = when.addingTimeInterval(1.1)
             let delay = when.timeIntervalSinceNow
-            if delay > 0 { try? await Task.sleep(for:.seconds(delay)) }
+            if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(max(0,delay) * 1_000_000_000)) }
             func literal(_ value:String) -> String { "\"" + value.replacingOccurrences(of:"\\",with:"\\\\").replacingOccurrences(of:"\"",with:"\\\"") + "\"" }
             var url = URLComponents(string:"https://musicbrainz.org/ws/2/" + (byAlbum ? "release/":"recording/"))!
             url.queryItems = [URLQueryItem(name:"query",value:(byAlbum ? "release:":"recording:") + literal(MusicText.simplify(name)) + " AND artist:" + literal(MusicText.simplify(q.artist))),URLQueryItem(name:"fmt",value:"json"),URLQueryItem(name:"limit",value:"20")]

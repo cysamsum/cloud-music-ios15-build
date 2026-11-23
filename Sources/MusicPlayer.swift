@@ -300,7 +300,7 @@ enum PlaybackClock {
               let item = player.currentItem, player.timeControlStatus == .waitingToPlayAtSpecifiedRate || pendingPosition != nil else { return }
         let request = token
         stallTask = Task { [weak self, weak item] in
-            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            do { try await Task.sleep(nanoseconds: 15000000000) } catch { return }
             guard let self, let item, self.token == request, self.wantedPlayback, self.player.currentItem === item,
                   self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate || self.pendingPosition != nil else { return }
             self.handleFailure(URLError(.timedOut))

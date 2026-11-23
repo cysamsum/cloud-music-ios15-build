@@ -97,14 +97,14 @@ final class ServerRoutingTests:XCTestCase {
         try await player.debugResumeLocal(IntegrationFixture.audio(seconds:64),track:track,position:17)
         for _ in 0..<100 {
             if (player.diagnosticSnapshot()["time_control"] as? Int)==2 && player.elapsed>=17 { break }
-            try await Task.sleep(for:.milliseconds(100))
+            try await Task.sleep(nanoseconds: 100000000)
         }
         XCTAssertTrue(player.error.isEmpty,player.error)
         XCTAssertGreaterThanOrEqual(player.elapsed,17)
         XCTAssertLessThan(player.elapsed,22,"Restored playback must not restart at zero")
         XCTAssertGreaterThanOrEqual(player.diagnosticSnapshot()["item_elapsed"] as? Double ?? 0,16.8)
         player.pause(); let paused=player.elapsed
-        try await Task.sleep(for:.milliseconds(300))
+        try await Task.sleep(nanoseconds: 300000000)
         XCTAssertFalse(player.playing); XCTAssertEqual(player.elapsed,paused,accuracy:0.3)
     }
 }

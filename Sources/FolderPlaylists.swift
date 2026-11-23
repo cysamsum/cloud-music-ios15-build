@@ -114,7 +114,7 @@ struct FolderUpdateView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var applying = false
     var body: some View {
-        NavigationStack {
+        CompatibleNavigation {
             List {
                 Section { Text("扫描完成：\(update.tracks.count) 首。确认后更新服务器播放列表，其他设备刷新后可见。音频文件保留。") }
                 Section("新增 \(update.added.count) 首") { ForEach(update.added,id:\.key) { Text($0.title) } }

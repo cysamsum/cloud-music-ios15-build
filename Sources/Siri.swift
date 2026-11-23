@@ -1,3 +1,4 @@
+#if !LEGACY_IOS15
 // Audio schema shapes adapted from Apple's CosmoTunes sample. See Apple-LICENSE.txt.
 import AppIntents
 import MediaIntents
@@ -330,3 +331,5 @@ struct PreviousMusicIntent: AppIntent {
     static let title: LocalizedStringResource = "上一首"
     @MainActor func perform() async throws -> some IntentResult { await MusicPlayer.shared.previous(); return .result() }
 }
+
+#endif

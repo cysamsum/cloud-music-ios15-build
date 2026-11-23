@@ -1,5 +1,7 @@
 import Foundation
+#if !LEGACY_IOS15
 import AppIntents
+#endif
 
 struct CatalogPodcastShow {
     let id: String
@@ -70,6 +72,7 @@ extension Library {
     }
 }
 
+#if !LEGACY_IOS15
 @AppEntity(schema: .audio.podcastShow)
 struct PodcastShowEntity {
     static let defaultQuery = PodcastShowQuery()
@@ -134,3 +137,5 @@ struct PlayPodcastIntent: AudioPlaybackIntent {
         try await MusicPlayer.shared.play(tracks); return .result()
     }
 }
+
+#endif

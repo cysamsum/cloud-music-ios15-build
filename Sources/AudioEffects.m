@@ -90,8 +90,12 @@ static BOOL installTap(AVPlayerItem *item, CMPersistentTrackID trackID, BOOL mix
     CMAudioFormatDescriptionRef preferred=NULL;
     CMAudioFormatDescriptionCreate(kCFAllocatorDefault,&f,0,NULL,0,NULL,NULL,&preferred);
     MTAudioProcessingTapRef tap=NULL;
+#if CLOUDMUSIC_LEGACY_IOS15
+    OSStatus result=MTAudioProcessingTapCreate(kCFAllocatorDefault,&callbacks,kMTAudioProcessingTapCreationFlag_PostEffects,&tap);
+#else
     OSStatus result=mixed ? MTAudioProcessingTapCreateWithPreferredFormat(kCFAllocatorDefault,&callbacks,kMTAudioProcessingTapCreationFlag_PostEffects,preferred,&tap) :
         MTAudioProcessingTapCreate(kCFAllocatorDefault,&callbacks,kMTAudioProcessingTapCreationFlag_PostEffects,&tap);
+#endif
     if (preferred) CFRelease(preferred);
     if (result!=noErr || !tap) { free(s); atomic_store(&globalStatus,-1); return NO; }
     AVMutableAudioMixInputParameters *parameters=[AVMutableAudioMixInputParameters audioMixInputParameters];
@@ -101,5 +105,10 @@ static BOOL installTap(AVPlayerItem *item, CMPersistentTrackID trackID, BOOL mix
     CFRelease(tap);
     return item.audioMix.inputParameters.firstObject.audioTapProcessor != NULL;
 }
+#if CLOUDMUSIC_LEGACY_IOS15
+// iOS 15 has no whole-mix tap. Normal local songs use the supported per-track tap.
+BOOL CMInstallAudioEffects(AVPlayerItem *item) { atomic_store(&globalStatus,-1); return NO; }
+#else
 BOOL CMInstallAudioEffects(AVPlayerItem *item) { return installTap(item,AVAudioMixInputParametersTrackMixID,YES); }
+#endif
 BOOL CMInstallTrackAudioEffects(AVPlayerItem *item,CMPersistentTrackID trackID) { return installTap(item,trackID,NO); }

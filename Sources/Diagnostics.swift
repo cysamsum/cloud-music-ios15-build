@@ -3,23 +3,29 @@ import CryptoKit
 import Network
 import SwiftUI
 import UIKit
+#if !LEGACY_IOS15
 import AppIntents
+#endif
 
 enum RuntimeBuild {
     // Keep more than 15 UTF-8 bytes so release Swift stores a stable searchable literal.
-    static let tag = "DIAG-20261123-A-1.2.2"
+    static let tag = "DIAG-IOS15-20261123-1.2.2"
     static let expectedVersion = "1.2.2"
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown" }
     static var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown" }
-    static var label: String { "云音乐 AI \(version)（\(build)）· \(tag)" }
+    static var label: String { "云音乐 AI \(version)（\(build)）· iOS 15 兼容版 · \(tag)" }
     static var fields: [String:Any] { ["version":version,"build":build,"program_build":tag,"expected_version":expectedVersion,
         "bundle_id":Bundle.main.bundleIdentifier ?? "unknown","os":ProcessInfo.processInfo.operatingSystemVersionString] }
     static let podcastMetadata: String = {
+        #if LEGACY_IOS15
+        return "iOS 15 兼容版不包含新版 Siri AI / App Intents 框架"
+        #else
         guard let base = Bundle.main.resourceURL,
               let data = try? Data(contentsOf: base.appendingPathComponent("Metadata.appintents/extract.actionsdata")),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String:Any],
               let actions = root["actions"] as? [String:Any], let action = actions["PlayPodcastIntent"] as? [String:Any] else { return "未读到包内播客动作元数据" }
         return action["isDiscoverable"] as? Bool == true ? "包内包含可发现的“播放播客”动作" : "包内播客动作未标记可发现"
+        #endif
     }()
 }
 
@@ -153,14 +159,9 @@ struct DiagnosticsView: View {
                 Button("清空诊断日志") { PlaybackDiagnostics.shared.clear(); message = "日志已清空" }
                 if !message.isEmpty { Text(message).font(.caption) }
             }
-            Section("捷径中的播客动作") {
+            Section("系统兼容性") {
                 Text(RuntimeBuild.podcastMetadata).font(.caption)
-                Text("打开捷径 → 添加操作 → 搜索“播放播客”或“云音乐 AI”；动作参数可选择服务器中已订阅的频道。包内元数据存在，不等于系统已完成索引。").font(.caption)
-                Button("请求刷新捷径动作") {
-                    CloudMusicShortcuts.updateAppShortcutParameters()
-                    PlaybackDiagnostics.shared.record("shortcuts_refresh_requested",RuntimeBuild.fields)
-                    message = "已请求系统刷新；请重新打开快捷指令查看"
-                }
+                Text("歌曲、电台和播客可在 App 内播放；此版本面向 iOS 15，不提供新版 Siri AI 动作。").font(.caption)
             }
         }.navigationTitle("播放诊断").task { refresh() }.sheet(item:$export) { DiagnosticShare(url:$0.url) }
     }

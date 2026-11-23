@@ -2,15 +2,17 @@ name: CloudMusicAI
 options:
   bundleIdPrefix: app.cloudmusic
   deploymentTarget:
-    iOS: '27.0'
+    iOS: '15.0'
 settings:
   base:
     CLOUD_MUSIC_BUNDLE_ID: app.cloudmusic.siri
     SWIFT_VERSION: '5.0'
     TARGETED_DEVICE_FAMILY: '1,2'
     MARKETING_VERSION: '1.2.2'
-    CURRENT_PROJECT_VERSION: '6'
+    CURRENT_PROJECT_VERSION: '7'
     ENABLE_USER_SCRIPT_SANDBOXING: YES
+    SWIFT_ACTIVE_COMPILATION_CONDITIONS: '$(inherited) LEGACY_IOS15'
+    GCC_PREPROCESSOR_DEFINITIONS: '$(inherited) CLOUDMUSIC_LEGACY_IOS15=1'
 targets:
   CloudMusicAI:
     type: application
@@ -49,25 +51,12 @@ targets:
   IntentTests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [IntentTests]
+    sources: [IntentTests/PreviewTests.swift]
     dependencies:
       - target: CloudMusicAI
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(CLOUD_MUSIC_BUNDLE_ID).intenttests
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_MusicAppBundleIdentifier: $(CLOUD_MUSIC_BUNDLE_ID)
-        TEST_TARGET_NAME: CloudMusicAI
-  SiriEvaluationTests:
-    type: bundle.ui-testing
-    platform: iOS
-    sources: [SiriEvaluationTests]
-    deploymentTarget: '27.3'
-    dependencies:
-      - target: CloudMusicAI
-    settings:
-      base:
-        PRODUCT_BUNDLE_IDENTIFIER: $(CLOUD_MUSIC_BUNDLE_ID).sirievaluations
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_MusicAppBundleIdentifier: $(CLOUD_MUSIC_BUNDLE_ID)
         TEST_TARGET_NAME: CloudMusicAI
@@ -84,9 +73,3 @@ schemes:
         CloudMusicAI: all
     test:
       targets: [IntentTests]
-  SiriEvaluations:
-    build:
-      targets:
-        CloudMusicAI: all
-    test:
-      targets: [SiriEvaluationTests]

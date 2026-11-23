@@ -1,4 +1,4 @@
-name: Build Cloud Music IPA
+name: Build Cloud Music iOS 15 IPA
 on:
   workflow_dispatch:
     inputs:
@@ -22,12 +22,14 @@ jobs:
       - name: Select Xcode
         shell: bash
         run: |
-          # Keep the tested 27.0 deployment target and 27.2 simulator runtime.
+          # Compile against iOS 15 deployment APIs; the available simulator runtime is recorded separately.
           # Installing a newer beta on the runner must not silently opt production
           # builds into preview-only macros that require iOS 27.3.
+          ls /Applications | grep Xcode
+          xcrun simctl list runtimes
           test -d /Applications/Xcode_27.2.app
           echo 'DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer' >> "$GITHUB_ENV"
-          echo 'SIRI_FLAGS=$(inherited)' >> "$GITHUB_ENV"
+          echo 'SIRI_FLAGS=$(inherited) LEGACY_IOS15' >> "$GITHUB_ENV"
       - name: Generate Xcode project
         run: |
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
@@ -38,7 +40,7 @@ jobs:
           set -o pipefail
           xcodebuild -project CloudMusicAI.xcodeproj -scheme CloudMusicAI -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/Device CODE_SIGNING_ALLOWED=NO CLOUD_MUSIC_BUNDLE_ID="$CLOUD_MUSIC_BUNDLE_ID" SWIFT_ACTIVE_COMPILATION_CONDITIONS="$SIRI_FLAGS" build 2>&1 | tee build-device.log
       - name: Package unsigned IPA and audit App Intents metadata
-        run: python3 Scripts/package.py
+        run: python3 Scripts/package_legacy.py
       - name: Publish compiled candidate for parallel connected-device verification
         uses: actions/upload-artifact@v4
         with:

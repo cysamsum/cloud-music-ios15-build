@@ -36,8 +36,8 @@ struct RootView: View {
         }
         .id(serverRevision)
         .tint(.mint)
-        .onChange(of:player.presentationRequest) { _,_ in if player.current != nil && phase == .active { showPlayer=true } }
-        .fullScreenCover(isPresented: $showPlayer) { NavigationStack { NowPlayingView() }.tint(.mint) }
+        .onChange(of:player.presentationRequest) { _ in if player.current != nil && phase == .active { showPlayer=true } }
+        .fullScreenCover(isPresented: $showPlayer) { CompatibleNavigation { NowPlayingView() }.tint(.mint) }
         .task {
             #if DEBUG
             if IntegrationFixture.enabled && ProcessInfo.processInfo.arguments.contains("--preview-player") {
@@ -52,14 +52,14 @@ struct RootView: View {
                     if mode=="radio",let station=try await Library().items("radio").first {
                         let (_,tracks)=try await Library().children(station); try await player.play(tracks)
                     } else if mode=="song" { try await player.restoreOrPlay() }
-                    try await Task.sleep(for:.seconds(8))
+                    try await Task.sleep(nanoseconds: 8000000000)
                     NSLog("CloudMusicPlaybackCheck %@",LyricsNetwork.json(player.diagnosticSnapshot()))
                 } catch { NSLog("CloudMusicPlaybackCheck %@",MusicPlayer.failure(error,stage:"检查失败")) }
             }
         }
     }
     private func shell<Content:View>(@ViewBuilder content:()->Content) -> some View {
-        NavigationStack {
+        CompatibleNavigation {
             content().safeAreaInset(edge:.bottom,spacing:0) {
                 if let t=player.current {
                     HStack(spacing:12) {
@@ -145,7 +145,7 @@ struct LibraryView: View {
             }
         }
         .sheet(isPresented:$creating) {
-            NavigationStack {
+            CompatibleNavigation {
                 Form {
                     TextField("列表名称",text:$listName).accessibilityIdentifier("folder.name")
                     Toggle("包含子文件夹",isOn:$recursive)
@@ -294,7 +294,7 @@ struct NowPlayingView: View {
                             songInfo(t,compact:true)
                         }
                         if t.kind=="radio" {
-                            ContentUnavailableView("正在收听直播",systemImage:"radio",description:Text("直播电台没有固定的歌曲进度。切换到歌曲后可自动匹配同步歌词。"))
+                            CompatibleEmptyState("正在收听直播",systemImage:"radio",description:Text("直播电台没有固定的歌曲进度。切换到歌曲后可自动匹配同步歌词。"))
                         } else {
                             LyricsPanel { display="cover" }.clipShape(RoundedRectangle(cornerRadius:20)).accessibilityIdentifier("player.lyrics")
                         }
@@ -310,7 +310,7 @@ struct NowPlayingView: View {
                         }.clipped()
                     }
                 }.padding(.horizontal,24).padding(.top,12)
-            } else { ContentUnavailableView("未播放", systemImage: "music.note", description: Text("在曲库选择歌曲或使用 Siri 点播")) }
+            } else { CompatibleEmptyState("未播放", systemImage: "music.note", description: Text("在曲库选择歌曲进行播放")) }
         }.safeAreaInset(edge:.bottom,spacing:0) {
             if player.current != nil {
                 transport.padding(.horizontal,28).padding(.vertical,12)
@@ -319,12 +319,12 @@ struct NowPlayingView: View {
         }
         .navigationTitle(player.current?.kind=="radio" ? "直播电台":"正在播放").navigationBarTitleDisplayMode(.inline).preferredColorScheme(.dark)
         .toolbar {
-            ToolbarItem(placement:.topBarLeading) { Button { dismiss() } label: { Image(systemName:"chevron.down") }.accessibilityLabel("收起播放器") }
-            ToolbarItem(placement:.topBarTrailing) { NavigationLink { EqualizerView() } label: { Image(systemName:"slider.horizontal.3") }.accessibilityLabel("均衡器与增益").accessibilityIdentifier("player.equalizer") }
-            ToolbarItem(placement:.topBarTrailing) { NavigationLink { DiagnosticsView() } label: { Image(systemName:"waveform.path.ecg") }.accessibilityLabel("播放诊断").accessibilityIdentifier("player.diagnostics") }
+            ToolbarItem(placement:.navigationBarLeading) { Button { dismiss() } label: { Image(systemName:"chevron.down") }.accessibilityLabel("收起播放器") }
+            ToolbarItem(placement:.navigationBarTrailing) { NavigationLink { EqualizerView() } label: { Image(systemName:"slider.horizontal.3") }.accessibilityLabel("均衡器与增益").accessibilityIdentifier("player.equalizer") }
+            ToolbarItem(placement:.navigationBarTrailing) { NavigationLink { DiagnosticsView() } label: { Image(systemName:"waveform.path.ecg") }.accessibilityLabel("播放诊断").accessibilityIdentifier("player.diagnostics") }
         }
         .sheet(isPresented:$showQueue) {
-            NavigationStack {
+            CompatibleNavigation {
                 List(Array(player.queue.enumerated()),id:\.offset) { i,t in TrackRow(track:t) { Task { do { try await player.play(player.queue,at:i) } catch { player.report(error) } } } }
                 .navigationTitle("播放队列").toolbar { Button("完成") { showQueue=false } }
             }
@@ -421,7 +421,7 @@ struct SettingsView: View {
             Section("本地音频缓存") {
                 Picker("大小上限", selection: $cacheMB) {
                     Text("关闭").tag(0); Text("64 MB").tag(64); Text("128 MB").tag(128); Text("256 MB").tag(256); Text("512 MB").tag(512); Text("1 GB").tag(1024); Text("2 GB").tag(2048)
-                }.onChange(of: cacheMB) { _, _ in Task { do { try await AudioCache.shared.trim(protect: MusicPlayer.shared.localURL); usage = await AudioCache.shared.usage() } catch { status = error.localizedDescription } } }
+                }.onChange(of: cacheMB) { _ in Task { do { try await AudioCache.shared.trim(protect: MusicPlayer.shared.localURL); usage = await AudioCache.shared.usage() } catch { status = error.localizedDescription } } }
                 Text("已使用 \(ByteCountFormatter.string(fromByteCount:usage,countStyle:.file))（\(usage) 字节）；播放歌曲会自动缓存，长按播客可下载；超过上限清理最早使用的文件。")
                 Text(player.cacheStatus).font(.caption).foregroundStyle(.secondary)
                 Text("关闭表示不保留离线缓存。歌曲先完整缓冲到临时文件再播放，单首上限 64 MB，只预取下一首，换歌或停止后清理；电台保持直播。").font(.caption).foregroundStyle(.secondary)

@@ -44,12 +44,12 @@ final class PlaybackReliabilityTests: XCTestCase {
         player.stop()
         defer { player.stop(); player.debugPreparation = nil }
         player.debugPreparation = { _ in
-            try await Task.sleep(for: .seconds(30))
+            try await Task.sleep(nanoseconds: 30000000000)
             return (PreparedSong(url: try IntegrationFixture.audio(), duration: 2, temporary: false), Server())
         }
         let work = Task { try await player.play([Track(["id":"cancel-current", "duration":2])]) }
         for _ in 0..<100 {
-            if player.buffering { break }; try await Task.sleep(for:.milliseconds(10))
+            if player.buffering { break }; try await Task.sleep(nanoseconds: 10000000)
         }
         work.cancel()
         do { try await work.value; XCTFail("Cancelled preparation returned success") }
@@ -126,12 +126,12 @@ final class PlaybackReliabilityTests: XCTestCase {
         let old = Track(["id": "old", "title": "旧曲", "duration": 64])
         let new = Track(["id": "new", "title": "新曲", "duration": 64])
         player.debugPreparation = { track in
-            if track.id == "old" { try await Task.sleep(for: .seconds(30)) }
+            if track.id == "old" { try await Task.sleep(nanoseconds: 30000000000) }
             return (PreparedSong(url: url, duration: 64, temporary: false), Server())
         }
         let first = Task { try await player.play([old], resumeAt: 35) }
         for _ in 0..<100 {
-            if player.current?.id == "old" { break }; try await Task.sleep(for: .milliseconds(10))
+            if player.current?.id == "old" { break }; try await Task.sleep(nanoseconds: 10000000)
         }
         try await player.play([new])
         do { try await first.value; XCTFail("Old request should have been cancelled") }
@@ -145,7 +145,7 @@ final class PlaybackReliabilityTests: XCTestCase {
         player.pause(); player.seek(22)
         for _ in 0..<100 {
             let time = player.diagnosticSnapshot()["item_elapsed"] as? Double ?? 0
-            if abs(time - 22) < 0.2 { break }; try await Task.sleep(for: .milliseconds(20))
+            if abs(time - 22) < 0.2 { break }; try await Task.sleep(nanoseconds: 20000000)
         }
         XCTAssertEqual(player.diagnosticSnapshot()["item_elapsed"] as? Double ?? 0, 22, accuracy: 0.2)
         XCTAssertFalse(player.playing)

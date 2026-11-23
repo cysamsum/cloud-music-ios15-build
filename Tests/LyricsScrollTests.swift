@@ -20,7 +20,7 @@ final class LyricsScrollTests:XCTestCase {
         var ready=false
         for _ in 0..<100 {
             if (try? await web.evaluateJavaScript("typeof window.AVSubLyrics === 'object'")) as? Bool == true { ready=true; break }
-            try await Task.sleep(for:.milliseconds(100))
+            try await Task.sleep(nanoseconds: 100000000)
         }
         XCTAssertTrue(ready)
         var lines:[String]=[]
@@ -35,7 +35,7 @@ final class LyricsScrollTests:XCTestCase {
         func state(_ elapsed:Int,_ duration:Double=60) async throws -> [String:Any] {
             var next=track; next["elapsed"]=elapsed; next["duration"]=duration
             _=try await web.evaluateJavaScript("window.AVSubLyrics.update(\(LyricsNetwork.json(next)))")
-            try await Task.sleep(for:.milliseconds(650))
+            try await Task.sleep(nanoseconds: 650000000)
             let raw=try await web.evaluateJavaScript("JSON.stringify((()=>{const s=document.getElementById('scroll'),p=document.querySelector('.line.current');return {top:s.scrollTop,height:s.clientHeight,full:s.scrollHeight,rows:document.querySelectorAll('.line').length,active:p&&p.textContent,visible:!!p&&p.getBoundingClientRect().top>=s.getBoundingClientRect().top&&p.getBoundingClientRect().bottom<=s.getBoundingClientRect().bottom,follow:!document.getElementById('follow').hidden}})())") as! String
             return try JSONSerialization.jsonObject(with:Data(raw.utf8)) as! [String:Any]
         }
