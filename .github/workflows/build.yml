@@ -11,7 +11,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: xcode-27
+    runs-on: macos-15
     timeout-minutes: 35
     env:
       CLOUD_MUSIC_BUNDLE_ID: ${{ inputs.bundle_id }}
@@ -22,14 +22,11 @@ jobs:
       - name: Select Xcode
         shell: bash
         run: |
-          # Compile against iOS 15 deployment APIs; the available simulator runtime is recorded separately.
-          # Installing a newer beta on the runner must not silently opt production
-          # builds into preview-only macros that require iOS 27.3.
-          ls /Applications | grep Xcode
-          xcrun simctl list runtimes
-          test -d /Applications/Xcode_27.2.app
-          echo 'DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer' >> "$GITHUB_ENV"
+          test -d /Applications/Xcode_16.4.app
+          echo 'DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer' >> "$GITHUB_ENV"
           echo 'SIRI_FLAGS=$(inherited) LEGACY_IOS15' >> "$GITHUB_ENV"
+          DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer xcodebuild -version
+          DEVELOPER_DIR=/Applications/Xcode_16.4.app/Contents/Developer xcrun simctl list runtimes
       - name: Generate Xcode project
         run: |
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
@@ -39,7 +36,7 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild -project CloudMusicAI.xcodeproj -scheme CloudMusicAI -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/Device CODE_SIGNING_ALLOWED=NO CLOUD_MUSIC_BUNDLE_ID="$CLOUD_MUSIC_BUNDLE_ID" SWIFT_ACTIVE_COMPILATION_CONDITIONS="$SIRI_FLAGS" build 2>&1 | tee build-device.log
-      - name: Package unsigned IPA and audit App Intents metadata
+      - name: Package unsigned IPA and audit iOS 15 binary compatibility
         run: python3 Scripts/package_legacy.py
       - name: Publish compiled candidate for parallel connected-device verification
         uses: actions/upload-artifact@v4
@@ -52,12 +49,12 @@ jobs:
       - name: Run native core tests
         run: |
           set -o pipefail
-          xcodebuild -project CloudMusicAI.xcodeproj -scheme CloudMusicAI -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' -derivedDataPath build/Simulator -resultBundlePath build/CoreTests.xcresult -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO CLOUD_MUSIC_BUNDLE_ID="$CLOUD_MUSIC_BUNDLE_ID" SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG $SIRI_FLAGS" test 2>&1 | tee build-tests.log
+          xcodebuild -project CloudMusicAI.xcodeproj -scheme CloudMusicAI -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 16,OS=18.5' -derivedDataPath build/Simulator -resultBundlePath build/CoreTests.xcresult -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO CLOUD_MUSIC_BUNDLE_ID="$CLOUD_MUSIC_BUNDLE_ID" SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG $SIRI_FLAGS" test 2>&1 | tee build-tests.log
       - name: Check player, lyrics and equalizer UI
         if: always() && steps.device.outcome == 'success'
         run: |
           set -o pipefail
-          xcodebuild -project CloudMusicAI.xcodeproj -scheme IntentIntegration -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' -derivedDataPath build/Simulator -resultBundlePath build/Preview.xcresult -parallel-testing-enabled NO -only-testing:IntentTests/PreviewTests CODE_SIGNING_ALLOWED=NO CLOUD_MUSIC_BUNDLE_ID="$CLOUD_MUSIC_BUNDLE_ID" SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG $SIRI_FLAGS" test 2>&1 | tee build-preview.log
+          xcodebuild -project CloudMusicAI.xcodeproj -scheme IntentIntegration -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 16,OS=18.5' -derivedDataPath build/Simulator -resultBundlePath build/Preview.xcresult -parallel-testing-enabled NO -only-testing:IntentTests/PreviewTests CODE_SIGNING_ALLOWED=NO CLOUD_MUSIC_BUNDLE_ID="$CLOUD_MUSIC_BUNDLE_ID" SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG $SIRI_FLAGS" test 2>&1 | tee build-preview.log
           xcrun xcresulttool export attachments --path build/Preview.xcresult --output-path build/screenshots
       - name: Upload IPA and validation evidence
         if: always()
