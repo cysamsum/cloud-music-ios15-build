@@ -59,6 +59,7 @@ enum PlaybackClock {
     private(set) var localURL: URL?
     private(set) var sourceIdentity = ""
     #if DEBUG
+    var debugCurrentItem: AVPlayerItem? { player.currentItem }
     var debugPreparation: ((Track) async throws -> (PreparedSong,Server))?
     #endif
 
@@ -359,8 +360,8 @@ enum PlaybackClock {
                 PlaybackDiagnostics.shared.record("radio_reconnect_installed",["attempt":attempt])
             } catch {
                 guard self.token == request, !OperationCancellation.contains(error) else { return }
-                self.recoveryTask = nil
-                self.recoverRadio(reason:"reconnect_failed")
+                self.error = Self.failure(error,stage:"电台重连失败")
+                self.pause()
             }
         }
     }
@@ -417,6 +418,7 @@ enum PlaybackClock {
             Task { do { try await play(tracks, at: selected, resumeAt: position) } catch { report(error) } }; return
         }
         wantedPlayback = true
+        if current?.kind == "radio" { radioRetryCount = 0 }
         if duration > 0 && elapsed >= duration - 0.1 { seek(0) }
         do { try PlaybackAudioSession.activate(); error = ""; if pendingPosition == nil { player.play() }; playing = true; updateNowPlaying(); monitorStall() }
         catch { report(error); playing = false }
@@ -493,6 +495,8 @@ enum PlaybackClock {
          "playing": playing, "kind": current?.kind ?? "none", "local_buffer": localURL != nil,
          "progress_interval": visible ? 1 : 30, "tap_status": CMGetAudioEffectsStatus(), "tap_frames": CMGetAudioEffectsFrames(), "error": error,
          "queue_index":index,"queue_count":queue.count,"wanted_playback":wantedPlayback,"player_rate":player.rate,"restore_in_flight":restoreInFlight,"cache_mb":UserDefaults.standard.integer(forKey:"cacheMB")]
+        fields["radio_retry_count"] = radioRetryCount
+        fields["audio_interrupted"] = interruptedPlayback
         fields["thermal_state"] = ProcessInfo.processInfo.thermalState.rawValue
         fields["low_power_mode"] = ProcessInfo.processInfo.isLowPowerModeEnabled
         fields["item_duration"] = item?.duration.seconds ?? 0

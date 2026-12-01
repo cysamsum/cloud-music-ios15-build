@@ -39,6 +39,62 @@ private final class AudioHTTPFixture: @unchecked Sendable {
 }
 
 final class PlaybackReliabilityTests: XCTestCase {
+    @MainActor func testRadioEndReconnectsInsteadOfAdvancingSingleItemQueue() async throws {
+        let player = MusicPlayer.shared, url = try IntegrationFixture.audio(seconds:64)
+        player.stop()
+        defer { player.stop(); player.debugPreparation = nil }
+        player.repeatQueue = false
+        player.debugPreparation = { _ in (PreparedSong(url:url,duration:0,temporary:false),Server()) }
+        try await player.play([Track(["id":"radio-end"],kind:"radio")])
+        let original = try XCTUnwrap(player.debugCurrentItem)
+        NotificationCenter.default.post(name:.AVPlayerItemDidPlayToEndTime,object:original)
+        for _ in 0..<150 {
+            if player.debugCurrentItem !== original { break }
+            try await Task.sleep(for:.milliseconds(20))
+        }
+        XCTAssertFalse(player.debugCurrentItem === original)
+        XCTAssertEqual(player.current?.id,"radio-end")
+        XCTAssertEqual(player.diagnosticSnapshot()["wanted_playback"] as? Bool,true)
+        XCTAssertEqual(player.diagnosticSnapshot()["radio_retry_count"] as? Int,1)
+    }
+    @MainActor func testManualPauseCancelsScheduledRadioReconnect() async throws {
+        let player = MusicPlayer.shared, url = try IntegrationFixture.audio(seconds:64)
+        player.stop()
+        defer { player.stop(); player.debugPreparation = nil }
+        player.debugPreparation = { _ in (PreparedSong(url:url,duration:0,temporary:false),Server()) }
+        try await player.play([Track(["id":"radio-pause"],kind:"radio")])
+        let original = try XCTUnwrap(player.debugCurrentItem)
+        NotificationCenter.default.post(name:.AVPlayerItemDidPlayToEndTime,object:original)
+        for _ in 0..<30 {
+            if player.diagnosticSnapshot()["radio_retry_count"] as? Int == 1 { break }
+            try await Task.sleep(for:.milliseconds(10))
+        }
+        XCTAssertEqual(player.diagnosticSnapshot()["radio_retry_count"] as? Int,1)
+        player.pause()
+        try await Task.sleep(for:.milliseconds(1300))
+        XCTAssertTrue(player.debugCurrentItem === original)
+        XCTAssertFalse(player.playing)
+        XCTAssertEqual(player.diagnosticSnapshot()["wanted_playback"] as? Bool,false)
+    }
+    @MainActor func testSystemInterruptionResumesOnlyWhenAllowedAndNotManuallyPaused() async throws {
+        let player = MusicPlayer.shared, url = try IntegrationFixture.audio(seconds:64)
+        player.stop()
+        defer { player.stop(); player.debugPreparation = nil }
+        player.debugPreparation = { _ in (PreparedSong(url:url,duration:0,temporary:false),Server()) }
+        try await player.play([Track(["id":"radio-interruption"],kind:"radio")])
+        func interruption(_ type:AVAudioSession.InterruptionType) {
+            NotificationCenter.default.post(name:AVAudioSession.interruptionNotification,object:nil,userInfo:[AVAudioSessionInterruptionTypeKey:type.rawValue,AVAudioSessionInterruptionOptionKey:AVAudioSession.InterruptionOptions.shouldResume.rawValue])
+        }
+        interruption(.began); try await Task.sleep(for:.milliseconds(100))
+        XCTAssertFalse(player.playing)
+        XCTAssertEqual(player.diagnosticSnapshot()["wanted_playback"] as? Bool,true)
+        interruption(.ended); try await Task.sleep(for:.milliseconds(100))
+        XCTAssertTrue(player.playing)
+        interruption(.began); try await Task.sleep(for:.milliseconds(100))
+        player.pause(); interruption(.ended); try await Task.sleep(for:.milliseconds(100))
+        XCTAssertFalse(player.playing)
+        XCTAssertEqual(player.diagnosticSnapshot()["wanted_playback"] as? Bool,false)
+    }
     @MainActor func testCancellingCurrentPreparationClearsBufferingWithoutShowingAnError() async throws {
         let player = MusicPlayer.shared
         player.stop()
