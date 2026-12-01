@@ -44,6 +44,10 @@ enum PlaybackClock {
     private var prefetched: (key: String, identity: String, song: PreparedSong, server: Server)?
     private var attemptedRoutes = Set<String>()
     private var wantedPlayback = false
+    private var interruptedPlayback = false
+    private var radioRetryCount = 0
+    private var radioURL: URL?
+    private var radioHealthySince: Date?
     private var pendingPosition: Double?
     private var restoreInFlight = false
     private var seekGeneration = UUID()
@@ -73,7 +77,8 @@ enum PlaybackClock {
             Task { @MainActor in
                 guard let self, self.wantedPlayback, note.object as? AVPlayerItem === self.player.currentItem else { return }
                 PlaybackDiagnostics.shared.record("item_ended",self.diagnosticSnapshot())
-                await self.next(reason:"natural_end")
+                if self.current?.kind == "radio" { self.recoverRadio(reason:"stream_ended") }
+                else { await self.next(reason:"natural_end") }
             }
         })
         for name in [AVPlayerItem.newAccessLogEntryNotification, AVPlayerItem.newErrorLogEntryNotification, AVPlayerItem.playbackStalledNotification, AVPlayerItem.failedToPlayToEndTimeNotification, AVPlayerItem.timeJumpedNotification] {
@@ -86,6 +91,8 @@ enum PlaybackClock {
                     if let event = self.player.currentItem?.errorLog()?.events.last { fields["stream_error_domain"] = event.errorDomain; fields["stream_error_status"] = event.errorStatusCode }
                     if let event = self.player.currentItem?.accessLog()?.events.last { fields["bytes_transferred"] = event.numberOfBytesTransferred; fields["stall_count"] = event.numberOfStalls }
                     PlaybackDiagnostics.shared.record("item_notification",fields)
+                    if self.current?.kind == "radio", name == AVPlayerItem.failedToPlayToEndTimeNotification { self.recoverRadio(reason:"stream_failed") }
+                    else if name == AVPlayerItem.playbackStalledNotification { self.monitorStall() }
                 }
             })
         }
@@ -96,8 +103,22 @@ enum PlaybackClock {
             Task { @MainActor in self?.setVisible(true) }
         })
         notifications.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-            if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
-                Task { @MainActor in self?.pause() }
+            let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+            Task { @MainActor in
+                guard let self else { return }
+                PlaybackDiagnostics.shared.record("audio_interruption",["type":type ?? 0,"options":options,"wanted":self.wantedPlayback])
+                if type == AVAudioSession.InterruptionType.began.rawValue {
+                    self.interruptedPlayback = self.wantedPlayback
+                    self.player.pause(); self.playing = false
+                    self.stallTask?.cancel(); self.recoveryTask?.cancel(); self.recoveryTask = nil
+                    self.updateNowPlaying()
+                } else {
+                    let shouldResume = self.interruptedPlayback && self.wantedPlayback && options & AVAudioSession.InterruptionOptions.shouldResume.rawValue != 0
+                    self.interruptedPlayback = false
+                    if shouldResume { self.resume() }
+                    else { self.pause() }
+                }
             }
         })
         notifications.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
@@ -136,6 +157,10 @@ enum PlaybackClock {
     }
     private func readProgress(publish: Bool) {
         guard let item = player.currentItem else { return }
+        if current?.kind == "radio", player.timeControlStatus == .playing, !interruptedPlayback {
+            if radioHealthySince == nil { radioHealthySince = Date() }
+            if Date().timeIntervalSince(radioHealthySince!) >= 60 { radioRetryCount = 0 }
+        } else { radioHealthySince = nil }
         let actual = item.currentTime().seconds
         if pendingPosition == nil, !restoreInFlight, actual.isFinite {
             if let old = lastTimelinePosition, actual < old - 2 { PlaybackDiagnostics.shared.record("unexpected_backward_jump",diagnosticSnapshot().merging(["previous_elapsed":old]) { _,new in new }) }
@@ -171,6 +196,7 @@ enum PlaybackClock {
         guard token == request else { throw CancellationError() }
         queue = tracks; index = selected; duration = track.kind == "radio" ? 0 : track.duration
         elapsed = PlaybackClock.position(resumeAt, duration: duration); error = ""; artwork = nil; localURL = nil
+        radioURL = nil; radioRetryCount = 0; radioHealthySince = nil; interruptedPlayback = false
         attemptedRoutes = []; wantedPlayback = true; playing = true; buffering = true
         sourceIdentity = SHA256.hash(data: Data(server.identity.utf8)).map { String(format: "%02x", $0) }.joined()
         saveQueue(); updateNowPlaying()
@@ -255,6 +281,7 @@ enum PlaybackClock {
         seekGeneration = UUID(); restoreInFlight = false; lastTimelinePosition = nil
         PlaybackDiagnostics.shared.record("install_item",["request":request.uuidString,"local":url.isFileURL,"position":position,"kind":track.kind])
         pendingPosition = track.kind != "radio" && position > 0 ? position : nil
+        if track.kind == "radio" { radioURL = url; radioHealthySince = nil }
         let asset = AVURLAsset(url: url, options: url.isFileURL ? [AVURLAssetPreferPreciseDurationAndTimingKey: true] : nil)
         let item = AVPlayerItem(asset: asset)
         effectsStatus = await PlaybackAudioEffects.attach(to: item, radio: track.kind == "radio") ? "等待音频输出" : "音效初始化失败，保留原声播放"
@@ -296,7 +323,8 @@ enum PlaybackClock {
     }
     private func monitorStall() {
         stallTask?.cancel(); stallTask = nil
-        guard wantedPlayback, localURL == nil, preparationTask == nil, Credentials.loadConfiguration().automaticFailover,
+        guard wantedPlayback, !interruptedPlayback, localURL == nil, preparationTask == nil,
+              current?.kind == "radio" || Credentials.loadConfiguration().automaticFailover,
               let item = player.currentItem, player.timeControlStatus == .waitingToPlayAtSpecifiedRate || pendingPosition != nil else { return }
         let request = token
         stallTask = Task { [weak self, weak item] in
@@ -306,9 +334,40 @@ enum PlaybackClock {
             self.handleFailure(URLError(.timedOut))
         }
     }
+    private func recoverRadio(reason: String) {
+        guard current?.kind == "radio", wantedPlayback, !interruptedPlayback, recoveryTask == nil,
+              let track = current, let url = radioURL else { return }
+        guard radioRetryCount < 6 else {
+            error = "电台连接多次中断，请检查网络后点击播放重试"
+            pause(); return
+        }
+        radioRetryCount += 1
+        let attempt = radioRetryCount, request = token
+        let delay = [1,2,4,8,15,30][attempt - 1]
+        radioHealthySince = nil; stallTask?.cancel(); player.pause()
+        buffering = true; playing = true; error = "电台断流，正在重新连接…"
+        PlaybackDiagnostics.shared.record("radio_reconnect_scheduled",["reason":reason,"attempt":attempt,"delay":delay])
+        recoveryTask = Task { [weak self] in
+            guard let self else { return }
+            defer { if self.token == request { self.recoveryTask = nil } }
+            do {
+                try await Task.sleep(for: .seconds(delay))
+                guard self.token == request, self.wantedPlayback, !self.interruptedPlayback else { return }
+                try PlaybackAudioSession.activate()
+                try await self.installItem(url:url,track:track,position:0,request:request)
+                self.error = ""; self.updateNowPlaying()
+                PlaybackDiagnostics.shared.record("radio_reconnect_installed",["attempt":attempt])
+            } catch {
+                guard self.token == request, !OperationCancellation.contains(error) else { return }
+                self.recoveryTask = nil
+                self.recoverRadio(reason:"reconnect_failed")
+            }
+        }
+    }
     private func handleFailure(_ failure: Error) {
         PlaybackDiagnostics.shared.record("failure_handler",diagnosticSnapshot().merging(PlaybackDiagnostics.failure(failure)) { _,new in new })
         guard !OperationCancellation.contains(failure), recoveryTask == nil else { return }
+        if current?.kind == "radio" { recoverRadio(reason:"item_failure"); return }
         guard wantedPlayback, localURL == nil, Credentials.loadConfiguration().automaticFailover, ServerRetry.allowed(failure), let track = current else {
             error = Self.failure(failure, stage: "播放失败"); wantedPlayback = false; player.pause(); playing = false; buffering = false; return
         }
@@ -364,7 +423,7 @@ enum PlaybackClock {
     }
     func pause() {
         PlaybackDiagnostics.shared.record("pause_requested",diagnosticSnapshot())
-        wantedPlayback = false; preparationTask?.cancel(); prefetchTask?.cancel(); stallTask?.cancel(); recoveryTask?.cancel(); recoveryTask = nil
+        interruptedPlayback = false; wantedPlayback = false; preparationTask?.cancel(); prefetchTask?.cancel(); stallTask?.cancel(); recoveryTask?.cancel(); recoveryTask = nil
         player.pause(); readProgress(publish: true); playing = false; buffering = false; updateNowPlaying(); saveQueue()
         // A completed prefetch may be reused; an in-flight one is cancelled above.
     }
