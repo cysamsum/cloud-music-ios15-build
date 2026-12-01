@@ -123,7 +123,9 @@ enum PlaybackClock {
             }
         })
         notifications.append(NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
-            if note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+            let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
+            PlaybackDiagnostics.shared.record("audio_route_change",["reason":reason])
+            if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
                 Task { @MainActor in self?.pause() }
             }
         })
@@ -418,7 +420,11 @@ enum PlaybackClock {
             Task { do { try await play(tracks, at: selected, resumeAt: position) } catch { report(error) } }; return
         }
         wantedPlayback = true
-        if current?.kind == "radio" { radioRetryCount = 0 }
+        if current?.kind == "radio", radioURL != nil {
+            radioRetryCount = 0
+            recoverRadio(reason:"resume_requested")
+            return
+        }
         if duration > 0 && elapsed >= duration - 0.1 { seek(0) }
         do { try PlaybackAudioSession.activate(); error = ""; if pendingPosition == nil { player.play() }; playing = true; updateNowPlaying(); monitorStall() }
         catch { report(error); playing = false }

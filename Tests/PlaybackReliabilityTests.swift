@@ -88,7 +88,7 @@ final class PlaybackReliabilityTests: XCTestCase {
         interruption(.began); try await Task.sleep(for:.milliseconds(100))
         XCTAssertFalse(player.playing)
         XCTAssertEqual(player.diagnosticSnapshot()["wanted_playback"] as? Bool,true)
-        interruption(.ended); try await Task.sleep(for:.milliseconds(100))
+        interruption(.ended); try await Task.sleep(for:.milliseconds(1200))
         XCTAssertTrue(player.playing)
         interruption(.began); try await Task.sleep(for:.milliseconds(100))
         player.pause(); interruption(.ended); try await Task.sleep(for:.milliseconds(100))
