@@ -458,8 +458,9 @@ enum PlaybackClock {
     func pause() {
         PlaybackDiagnostics.shared.record("pause_requested",diagnosticSnapshot())
         interruptedPlayback = false; wantedPlayback = false; preparationTask?.cancel(); prefetchTask?.cancel(); stallTask?.cancel(); recoveryTask?.cancel(); recoveryTask = nil
+        prefetchTask = nil; prefetchKey = nil; prefetchIdentity = nil
         player.pause(); readProgress(publish: true); playing = false; buffering = false; updateNowPlaying(); saveQueue()
-        // A completed prefetch may be reused; an in-flight one is cancelled above.
+        // A cancelled prefetch must never be promoted after resuming.
     }
     func stop() {
         pause(); prefetchTask = nil; prefetchKey = nil; prefetchIdentity = nil; token = UUID(); seekGeneration = UUID(); pendingPosition = nil; restoreInFlight = false

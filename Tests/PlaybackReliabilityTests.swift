@@ -64,6 +64,25 @@ final class PlaybackReliabilityTests: XCTestCase {
         XCTAssertTrue(player.playing)
         XCTAssertTrue(player.error.isEmpty)
     }
+    @MainActor func testPauseDoesNotLeaveCancelledPrefetchToPoisonNextSong() async throws {
+        let player = MusicPlayer.shared, url = try IntegrationFixture.audio(seconds:64)
+        player.stop(); player.shuffle = false
+        defer { player.stop(); player.debugPreparation = nil }
+        var secondStarts = 0
+        player.debugPreparation = { track in
+            if track.id == "second" { secondStarts += 1; try await Task.sleep(for:.milliseconds(300)) }
+            return (PreparedSong(url:url,duration:64,temporary:false),Server())
+        }
+        try await player.play([Track(["id":"first","duration":64]),Track(["id":"second","duration":64])])
+        for _ in 0..<50 {
+            if secondStarts > 0 { break }; try await Task.sleep(for:.milliseconds(10))
+        }
+        player.pause(); player.resume()
+        await player.next()
+        XCTAssertEqual(player.current?.id,"second")
+        XCTAssertTrue(player.playing); XCTAssertTrue(player.error.isEmpty)
+        XCTAssertEqual(secondStarts,2)
+    }
     @MainActor func testRepeatedTapDoesNotRestartCurrentPreparation() async throws {
         let player = MusicPlayer.shared, url = try IntegrationFixture.audio(seconds:64)
         player.stop()
