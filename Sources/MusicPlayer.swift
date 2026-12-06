@@ -39,7 +39,9 @@ enum PlaybackClock {
     private var recoveryTask: Task<Void,Never>?
     private var stallTask: Task<Void,Never>?
     private var preparationTask: Task<(PreparedSong,Server),Error>?
-    private var prefetchTask: Task<Void,Never>?
+    private var prefetchTask: Task<(PreparedSong,Server),Error>?
+    private var prefetchKey: String?
+    private var prefetchIdentity: String?
     private var prepared: PreparedSong?
     private var prefetched: (key: String, identity: String, song: PreparedSong, server: Server)?
     private var attemptedRoutes = Set<String>()
@@ -185,10 +187,20 @@ enum PlaybackClock {
     func play(_ tracks: [Track], at selected: Int = 0, resumeAt: Double = 0) async throws {
         guard tracks.indices.contains(selected) else { throw MusicError("没有可以播放的音频") }
         try Task.checkCancellation()
+        if preparationTask != nil, wantedPlayback, queue == tracks, index == selected, resumeAt == 0 {
+            PlaybackDiagnostics.shared.record("duplicate_play_ignored",["request":token.uuidString])
+            return
+        }
         let track = tracks[selected], server = Credentials.load()
+        // Promote the same download, even if the next song has not finished yet.
+        let promoted = prefetchKey == track.key && prefetchIdentity == server.identity ? prefetchTask : nil
+        if promoted == nil { prefetchTask?.cancel() }
+        prefetchTask = nil; prefetchKey = nil; prefetchIdentity = nil
         let buffered = prefetched.flatMap { $0.key == track.key && $0.identity == server.identity ? $0 : nil }
         let discarded = prefetched; prefetched = nil
         let request = UUID(); token = request
+        let lease = PlaybackPreparationLease()
+        defer { lease.end() }
         PlaybackDiagnostics.shared.record("play_request",["request":request.uuidString,"title":track.title,"artist":track.artist,"track_key":PlaybackDiagnostics.identity(track.key),"previous_track":current.map { PlaybackDiagnostics.identity($0.key) } ?? "none","kind":track.kind,"selected":selected,"queue_count":tracks.count,"resume_at":resumeAt,"cache_mb":UserDefaults.standard.integer(forKey:"cacheMB")])
         preparationTask?.cancel(); preparationTask = nil; prefetchTask?.cancel(); prefetchTask = nil
         recoveryTask?.cancel(); recoveryTask = nil; stallTask?.cancel(); artworkTask?.cancel()
@@ -208,6 +220,16 @@ enum PlaybackClock {
             if let debugPreparation { return try await debugPreparation(track) }
             #endif
             if let buffered { return (buffered.song,buffered.server) }
+            if let promoted {
+                do {
+                    let result = try await withTaskCancellationHandler(operation:{ try await promoted.value },onCancel:{ promoted.cancel() })
+                    PlaybackDiagnostics.shared.record("prefetch_promoted",["request":request.uuidString])
+                    return result
+                } catch {
+                    if OperationCancellation.contains(error) { throw error }
+                    PlaybackDiagnostics.shared.record("prefetch_promotion_failed",PlaybackDiagnostics.failure(error))
+                }
+            }
             if track.kind == "song" {
                 return try await prepareSong(track, server: server, protect: nil, request: request)
             }
@@ -215,6 +237,7 @@ enum PlaybackClock {
             return (PreparedSong(url: source.url, duration: track.duration, temporary: false), source.server)
         }
         preparationTask = task
+        lease.start { task.cancel() }
         do {
             let result = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
             guard !Task.isCancelled, token == request, wantedPlayback else { await SongBuffer.shared.release(result.0); throw CancellationError() }
@@ -237,7 +260,8 @@ enum PlaybackClock {
             PlaybackDiagnostics.shared.record("play_request_failed",PlaybackDiagnostics.failure(error).merging(["request":request.uuidString,"still_current":token == request]) { _,new in new })
             if token == request {
                 preparationTask = nil; wantedPlayback = false; player.pause(); playing = false; buffering = false
-                if !OperationCancellation.contains(error) { report(error) }
+                if lease.expired { self.error = "后台准备音频时间不足，请回到应用点击播放重试" }
+                else if !OperationCancellation.contains(error) { report(error) }
             }
             throw error
         }
@@ -270,16 +294,18 @@ enum PlaybackClock {
         // Only one predictable next song: no background catalogue/cover/lyrics scan.
         guard !shuffle, queue.indices.contains(index + 1), queue[index + 1].kind == "song" else { return }
         let next = queue[index + 1]
+        prefetchKey = next.key; prefetchIdentity = server.identity
         prefetchTask = Task { [weak self] in
-            do {
-                let value: (PreparedSong,Server)
-                guard let self else { return }
-                value = try await self.prepareSong(next, server: server, protect: self.localURL, request: request)
-                guard !Task.isCancelled, self.token == request else { await SongBuffer.shared.release(value.0); return }
-                self.prefetched = (next.key, server.identity, value.0, value.1)
-            } catch { /* A failed prefetch never interrupts the song being played. */ }
+            guard let self else { throw CancellationError() }
+            #if DEBUG
+            if let debugPreparation = self.debugPreparation { return try await debugPreparation(next) }
+            #endif
+            let result = try await self.prepareSong(next,server:server,protect:self.localURL,request:request)
+            try Task.checkCancellation()
+            return result
         }
     }
+
     private func installItem(url: URL, track: Track, position: Double, request: UUID) async throws {
         seekGeneration = UUID(); restoreInFlight = false; lastTimelinePosition = nil
         PlaybackDiagnostics.shared.record("install_item",["request":request.uuidString,"local":url.isFileURL,"position":position,"kind":track.kind])

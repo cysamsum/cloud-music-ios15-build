@@ -8,7 +8,9 @@ private final class AudioHTTPFixture: @unchecked Sendable {
     private let work = DispatchQueue(label: "cloudmusic.buffer.test")
     let data: Data
     let declaredLength: Int
-    init(data: Data, declaredLength: Int? = nil) throws {
+    let responseDelay: Double
+    init(data: Data, declaredLength: Int? = nil, responseDelay: Double = 0) throws {
+        self.responseDelay = responseDelay
         self.data = data; self.declaredLength = declaredLength ?? data.count
         listener = try NWListener(using: .tcp, on: .any)
     }
@@ -18,7 +20,9 @@ private final class AudioHTTPFixture: @unchecked Sendable {
             connection.start(queue: self.work)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { _,_,_,_ in
                 let header = "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: \(self.declaredLength)\r\nConnection: close\r\n\r\n"
-                connection.send(content: Data(header.utf8) + self.data, completion: .contentProcessed { _ in connection.cancel() })
+                self.work.asyncAfter(deadline:.now()+self.responseDelay) {
+                    connection.send(content:Data(header.utf8)+self.data,completion:.contentProcessed { _ in connection.cancel() })
+                }
             }
         }
         return try await withCheckedThrowingContinuation { continuation in
@@ -39,6 +43,58 @@ private final class AudioHTTPFixture: @unchecked Sendable {
 }
 
 final class PlaybackReliabilityTests: XCTestCase {
+    @MainActor func testUnfinishedNextSongDownloadIsPromotedWithoutRestart() async throws {
+        let player = MusicPlayer.shared, url = try IntegrationFixture.audio(seconds:64)
+        player.stop(); player.shuffle = false
+        defer { player.stop(); player.debugPreparation = nil }
+        var secondStarts = 0
+        player.debugPreparation = { track in
+            if track.id == "second" { secondStarts += 1; try await Task.sleep(for:.milliseconds(600)) }
+            return (PreparedSong(url:url,duration:64,temporary:false),Server())
+        }
+        let tracks = [Track(["id":"first","duration":64]),Track(["id":"second","duration":64])]
+        try await player.play(tracks)
+        for _ in 0..<50 {
+            if secondStarts > 0 { break }; try await Task.sleep(for:.milliseconds(10))
+        }
+        XCTAssertEqual(secondStarts,1)
+        await player.next()
+        XCTAssertEqual(secondStarts,1,"Changing tracks must adopt, not cancel and restart, an unfinished prefetch")
+        XCTAssertEqual(player.current?.id,"second")
+        XCTAssertTrue(player.playing)
+        XCTAssertTrue(player.error.isEmpty)
+    }
+    @MainActor func testRepeatedTapDoesNotRestartCurrentPreparation() async throws {
+        let player = MusicPlayer.shared, url = try IntegrationFixture.audio(seconds:64)
+        player.stop()
+        defer { player.stop(); player.debugPreparation = nil }
+        var starts = 0
+        player.debugPreparation = { _ in
+            starts += 1; try await Task.sleep(for:.milliseconds(300))
+            return (PreparedSong(url:url,duration:64,temporary:false),Server())
+        }
+        let tracks = [Track(["id":"duplicate","duration":64])]
+        let first = Task { try await player.play(tracks) }
+        for _ in 0..<50 {
+            if starts > 0 { break }; try await Task.sleep(for:.milliseconds(10))
+        }
+        try await player.play(tracks)
+        try await first.value
+        XCTAssertEqual(starts,1); XCTAssertTrue(player.playing)
+    }
+    func testSilentHTTPConnectionTimesOutAndDoesNotLeaveBufferFiles() async throws {
+        let fixture = try AudioHTTPFixture(data:Data(contentsOf:IntegrationFixture.audio(seconds:4)),responseDelay:2)
+        defer { fixture.stop() }
+        let url = try await fixture.start()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let buffer = SongBuffer(directory:folder,idleTimeout:0.25,totalTimeout:2)
+        let start = Date()
+        do { _ = try await buffer.prepare(url,expectedDuration:4); XCTFail("Silent connection must not spin indefinitely") }
+        catch { XCTAssertEqual((error as NSError).code,NSURLErrorTimedOut) }
+        XCTAssertLessThan(Date().timeIntervalSince(start),1.5)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath:folder.path).isEmpty)
+    }
     @MainActor func testRadioEndReconnectsInsteadOfAdvancingSingleItemQueue() async throws {
         let player = MusicPlayer.shared, url = try IntegrationFixture.audio(seconds:64)
         player.stop()

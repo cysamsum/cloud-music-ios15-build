@@ -26,7 +26,15 @@ private final class SongDownloadGuard: NSObject, URLSessionDownloadDelegate, @un
     private let lock = NSLock()
     private var rejection: String?
     private var lastSpaceCheck: Int64 = -1
-    init(limit: Int64) { self.limit = limit }
+    private var latestBytes: Int64 = 0
+    private var lastProgress = ProcessInfo.processInfo.systemUptime
+    private var lastReport = 0.0
+    let bufferID: String
+    var progress: (bytes:Int64,idle:Double) {
+        lock.lock(); defer { lock.unlock() }
+        return (latestBytes,ProcessInfo.processInfo.systemUptime-lastProgress)
+    }
+    init(limit: Int64, bufferID:String) { self.limit = limit; self.bufferID = bufferID }
     var reason: String? { lock.lock(); defer { lock.unlock() }; return rejection }
     private func reject(_ reason: String, task: URLSessionTask) {
         lock.lock(); rejection = reason; lock.unlock(); task.cancel()
@@ -34,6 +42,12 @@ private final class SongDownloadGuard: NSObject, URLSessionDownloadDelegate, @un
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock(); latestBytes = totalBytesWritten; lastProgress = now; lock.unlock()
+        if now-lastReport >= 5 {
+            lastReport = now
+            PlaybackDiagnostics.shared.record("buffer_download_progress",["buffer_id":bufferID,"bytes":totalBytesWritten,"expected_bytes":totalBytesExpectedToWrite])
+        }
         if totalBytesWritten > limit || totalBytesExpectedToWrite > limit {
             reject("单首歌曲超过 64 MB 临时缓冲上限，请降低服务器转码码率", task: downloadTask); return
         }
@@ -58,7 +72,10 @@ actor SongBuffer {
     static let fileLimit: Int64 = 64 * 1024 * 1024
     let root: URL
     private let session: URLSession
-    init(directory: URL? = nil, session: URLSession? = nil) {
+    private let idleTimeout: Double
+    private let totalTimeout: Double
+    init(directory: URL? = nil, session: URLSession? = nil, idleTimeout: Double = 45, totalTimeout: Double = 600) {
+        self.idleTimeout = idleTimeout; self.totalTimeout = totalTimeout
         root = directory ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("PlaybackTemporary", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         // This actor is the sole owner; leftovers from a terminated process are safe to remove.
@@ -75,12 +92,30 @@ actor SongBuffer {
         if url.isFileURL { return PreparedSong(url: url, duration: expectedDuration, temporary: false) }
         let bufferID = UUID().uuidString
         PlaybackDiagnostics.shared.record("buffer_download_started",["buffer_id":bufferID,"expected_duration":expectedDuration,"endpoint_id":PlaybackDiagnostics.identity(url.host ?? "")])
-        let guardrail = SongDownloadGuard(limit: Self.fileLimit)
+        let guardrail = SongDownloadGuard(limit: Self.fileLimit,bufferID:bufferID)
         let downloaded: URL, response: URLResponse
         do {
-            (downloaded, response) = try await session.download(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData), delegate: guardrail)
+            let session = self.session, idle = idleTimeout, total = totalTimeout
+            var request = URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:idle)
+            request.setValue("identity",forHTTPHeaderField:"Accept-Encoding")
+            (downloaded,response) = try await withThrowingTaskGroup(of:(URL,URLResponse).self) { group in
+                group.addTask { try await session.download(for:request,delegate:guardrail) }
+                group.addTask {
+                    let started = ProcessInfo.processInfo.systemUptime
+                    while true {
+                        try await Task.sleep(for:.seconds(min(1,max(0.05,idle/4))))
+                        let progress = guardrail.progress
+                        if progress.idle >= idle || ProcessInfo.processInfo.systemUptime-started >= total {
+                            PlaybackDiagnostics.shared.record("buffer_watchdog_timeout",["buffer_id":bufferID,"bytes":progress.bytes,"idle_seconds":progress.idle])
+                            throw URLError(.timedOut)
+                        }
+                    }
+                }
+                defer { group.cancelAll() }
+                return try await group.next()!
+            }
         } catch {
-            PlaybackDiagnostics.shared.record("buffer_download_failed",PlaybackDiagnostics.failure(error).merging(["buffer_id":bufferID,"limit_rejected":guardrail.reason != nil]) { _,new in new })
+            PlaybackDiagnostics.shared.record("buffer_download_failed",PlaybackDiagnostics.failure(error).merging(["buffer_id":bufferID,"limit_rejected":guardrail.reason != nil,"bytes":guardrail.progress.bytes]) { _,new in new })
             if let reason = guardrail.reason { throw MusicError(reason) }
             throw error
         }
