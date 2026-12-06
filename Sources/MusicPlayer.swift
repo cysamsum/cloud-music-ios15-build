@@ -216,9 +216,6 @@ enum PlaybackClock {
         sourceIdentity = SHA256.hash(data: Data(server.identity.utf8)).map { String(format: "%02x", $0) }.joined()
         saveQueue(); updateNowPlaying()
         let task = Task<(PreparedSong,Server),Error> {
-            #if DEBUG
-            if let debugPreparation { return try await debugPreparation(track) }
-            #endif
             if let buffered { return (buffered.song,buffered.server) }
             if let promoted {
                 do {
@@ -230,6 +227,9 @@ enum PlaybackClock {
                     PlaybackDiagnostics.shared.record("prefetch_promotion_failed",PlaybackDiagnostics.failure(error))
                 }
             }
+            #if DEBUG
+            if let debugPreparation { return try await debugPreparation(track) }
+            #endif
             if track.kind == "song" {
                 return try await prepareSong(track, server: server, protect: nil, request: request)
             }
@@ -462,7 +462,7 @@ enum PlaybackClock {
         // A completed prefetch may be reused; an in-flight one is cancelled above.
     }
     func stop() {
-        pause(); token = UUID(); seekGeneration = UUID(); pendingPosition = nil; restoreInFlight = false
+        pause(); prefetchTask = nil; prefetchKey = nil; prefetchIdentity = nil; token = UUID(); seekGeneration = UUID(); pendingPosition = nil; restoreInFlight = false
         artworkTask?.cancel(); clearObserver(); itemObserver = nil; player.replaceCurrentItem(with: nil)
         let old = prepared, next = prefetched?.song; prepared = nil; prefetched = nil; preparationTask = nil
         Task { await SongBuffer.shared.release(old); await SongBuffer.shared.release(next) }

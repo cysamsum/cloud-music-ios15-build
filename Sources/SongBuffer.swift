@@ -82,7 +82,7 @@ actor SongBuffer {
         for file in (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] { try? FileManager.default.removeItem(at: file) }
         if let session { self.session = session } else {
             let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = 30; config.timeoutIntervalForResource = 180
+            config.timeoutIntervalForRequest = 30; config.timeoutIntervalForResource = totalTimeout
             config.urlCache = nil; config.httpCookieStorage = nil; config.httpMaximumConnectionsPerHost = 2
             self.session = URLSession(configuration: config)
         }
