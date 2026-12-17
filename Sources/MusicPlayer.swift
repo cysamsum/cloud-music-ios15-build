@@ -28,7 +28,7 @@ enum PlaybackClock {
     @Published var repeatQueue = false
     @Published var shuffle = false
     var current: Track? { queue.indices.contains(index) ? queue[index] : nil }
-    var playbackSourceDescription: String { localURL == nil ? (player.currentItem == nil ? "尚未准备音频" : "网络流") : prepared?.temporary == true ? "完整临时文件" : "本地离线缓存" }
+    var playbackSourceDescription: String { progressive != nil && playingFromProgressive ? "边下边播缓冲" : localURL == nil ? (player.currentItem == nil ? "尚未准备音频" : "网络流") : prepared?.temporary == true ? "完整临时文件" : "本地离线缓存" }
     private let player = AVPlayer()
     private var observer: Any?
     private var token = UUID()
@@ -42,6 +42,12 @@ enum PlaybackClock {
     private var prefetchTask: Task<(PreparedSong,Server),Error>?
     private var prefetchKey: String?
     private var prefetchIdentity: String?
+    private var progressive: ProgressiveSongBuffer?
+    private var playingFromProgressive = false
+    private var installedPartialSeconds: Double = 0
+    private var installedBytesAtInstall: Int64 = 0
+    private var progressiveRetries = 0
+    private var progressiveSwapPending = false
     private var prepared: PreparedSong?
     private var prefetched: (key: String, identity: String, song: PreparedSong, server: Server)?
     private var attemptedRoutes = Set<String>()
@@ -80,6 +86,7 @@ enum PlaybackClock {
             Task { @MainActor in
                 guard let self, self.wantedPlayback, note.object as? AVPlayerItem === self.player.currentItem else { return }
                 PlaybackDiagnostics.shared.record("item_ended",self.diagnosticSnapshot())
+                if self.playingFromProgressive, self.elapsed < self.duration - 2 { self.progressiveBufferEnd(request: self.token); return }
                 if self.current?.kind == "radio" { self.recoverRadio(reason:"stream_ended") }
                 else { await self.next(reason:"natural_end") }
             }
@@ -173,6 +180,10 @@ enum PlaybackClock {
             lastTimelinePosition = actual
         }
         if Date().timeIntervalSince(lastDiagnosticSample) >= 30 { lastDiagnosticSample = Date(); PlaybackDiagnostics.shared.record("playback_sample",diagnosticSnapshot()) }
+        if progressiveSwapPending, let progressive, progressive.completedSong != nil,
+           ProgressivePolicy.shouldSwap(elapsed: elapsed, partialSeconds: installedPartialSeconds, ready: true) {
+            performProgressiveSwap(request: token)
+        }
         if publish {
             if let prepared, prepared.duration > 0 { if abs(duration - prepared.duration) > 0.01 { duration = prepared.duration } }
             else if let value = player.currentItem?.duration.seconds, value.isFinite, value > 0, current?.kind != "radio" { duration = value }
@@ -205,6 +216,7 @@ enum PlaybackClock {
         preparationTask?.cancel(); preparationTask = nil; prefetchTask?.cancel(); prefetchTask = nil
         recoveryTask?.cancel(); recoveryTask = nil; stallTask?.cancel(); artworkTask?.cancel()
         seekGeneration = UUID(); pendingPosition = nil; restoreInFlight = false; lastTimelinePosition = nil
+        progressive?.cancel(); progressive = nil; playingFromProgressive = false; installedPartialSeconds = 0; installedBytesAtInstall = 0; progressiveRetries = 0; progressiveSwapPending = false
         player.pause(); clearObserver(); itemObserver = nil; player.replaceCurrentItem(with: nil)
         let old = prepared; prepared = nil; await SongBuffer.shared.release(old)
         if buffered == nil { await SongBuffer.shared.release(discarded?.song) }
@@ -231,7 +243,7 @@ enum PlaybackClock {
             if let debugPreparation { return try await debugPreparation(track) }
             #endif
             if track.kind == "song" {
-                return try await prepareSong(track, server: server, protect: nil, request: request)
+                return try await progressivePrepare(track, server: server, request: request)
             }
             let source = try await Library().playbackSource(track)
             return (PreparedSong(url: source.url, duration: track.duration, temporary: false), source.server)
@@ -303,6 +315,99 @@ enum PlaybackClock {
             let result = try await self.prepareSong(next,server:server,protect:self.localURL,request:request)
             try Task.checkCancellation()
             return result
+        }
+    }
+    private func progressivePrepare(_ track: Track, server: Server, request: UUID) async throws -> (PreparedSong, Server) {
+        if await AudioCache.shared.limit > 0, let local = try await AudioCache.shared.playable(track, server: server) {
+            PlaybackDiagnostics.shared.record("cache_hit",["request":request.uuidString,"track_key":PlaybackDiagnostics.identity(track.key),"duration":local.duration])
+            if token == request { cacheStatus = "正在使用已缓存的歌曲" }
+            return (PreparedSong(url: local.url, duration: local.duration, temporary: false), server)
+        }
+        var endpoint = server
+        var lastError: Error = MusicError("没有可用的服务器地址")
+        for _ in 0..<3 {
+            do {
+                let handle = try MusicPlayer.startProgressive(track, endpoint: endpoint, request: request)
+                progressive = handle
+                try await handle.waitPreRoll()
+                attemptedRoutes.insert(endpoint.address)
+                installedPartialSeconds = handle.partialSeconds
+                playingFromProgressive = true
+                PlaybackDiagnostics.shared.record("progressive_preroll",["request":request.uuidString,"bytes":handle.progress.bytes,"pre_roll_bytes":handle.preRollBytes,"partial_seconds":handle.partialSeconds,"endpoint_id":PlaybackDiagnostics.identity(endpoint.identity)])
+                return (PreparedSong(url: handle.fileURL, duration: track.duration, temporary: true), endpoint)
+            } catch {
+                lastError = error
+                if OperationCancellation.contains(error) { throw error }
+                guard Credentials.loadConfiguration().automaticFailover, ServerRetry.allowed(error) else { throw error }
+                guard let next = Credentials.loadConfiguration().endpoints.first(where: { $0.configured && !attemptedRoutes.contains($0.address) }) else { throw error }
+                endpoint = next
+            }
+        }
+        throw lastError
+    }
+    private static func startProgressive(_ track: Track, endpoint: Server, request: UUID) throws -> ProgressiveSongBuffer {
+        let url = try Library(server: endpoint).stream(track)
+        let handle = ProgressiveSongBuffer(url: url, expectedDuration: track.duration, bitRateKbps: UserDefaults.standard.integer(forKey: "streamBitRate"))
+        handle.onComplete = { [weak self] song in Task { @MainActor in self?.progressiveCompleted(song, request: request) } }
+        handle.onFail = { [weak self] error in Task { @MainActor in self?.progressiveFailed(error, request: request) } }
+        handle.start()
+        return handle
+    }
+    private func progressiveCompleted(_ song: PreparedSong, request: UUID) {
+        guard token == request, playingFromProgressive else { return }
+        progressiveSwapPending = true
+        if ProgressivePolicy.shouldSwap(elapsed: elapsed, partialSeconds: installedPartialSeconds, ready: true) { performProgressiveSwap(request: request) }
+    }
+    private func progressiveFailed(_ failure: Error, request: UUID) {
+        guard token == request, playingFromProgressive else { return }
+        PlaybackDiagnostics.shared.record("progressive_failed_after_preroll",PlaybackDiagnostics.failure(failure).merging(["request":request.uuidString,"elapsed":elapsed]) { _,new in new })
+        if elapsed >= installedPartialSeconds - 2 { progressiveBufferEnd(request: request) }
+    }
+    private func progressiveBufferEnd(request: UUID) {
+        guard token == request, wantedPlayback, let handle = progressive, let track = current else { return }
+        let action = ProgressivePolicy.endAction(ready: handle.completedSong != nil, failed: handle.failure != nil, retries: progressiveRetries)
+        PlaybackDiagnostics.shared.record("progressive_buffer_end",["action":"\(action)","request":request.uuidString,"elapsed":elapsed,"partial_seconds":installedPartialSeconds])
+        switch action {
+        case .swap: performProgressiveSwap(request: request)
+        case .retry:
+            progressiveRetries += 1
+            buffering = true; error = "网络中断,正在重新下载本首…"
+            let endpoint = Credentials.loadConfiguration().endpoints.first(where: { $0.configured && !attemptedRoutes.contains($0.address) }) ?? Credentials.load()
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let handle = try MusicPlayer.startProgressive(track, endpoint: endpoint, request: request)
+                    self.progressive = handle
+                    try await handle.waitPreRoll()
+                    self.installedPartialSeconds = handle.partialSeconds
+                    self.performProgressiveSwap(request: request, position: 0)
+                } catch {
+                    guard self.token == request else { return }
+                    if !OperationCancellation.contains(error) { self.report(error) }
+                }
+            }
+        case .wait:
+            if handle.progress.bytes - installedBytesAtInstall >= 256 * 1024 { performProgressiveSwap(request: request) }
+            else { Task { [weak self] in try? await Task.sleep(for: .seconds(2)); self?.progressiveBufferEnd(request: request) } }
+        case .stop:
+            error = "下载中断,已播放到缓冲末尾,请检查网络后重试"
+            pause()
+        }
+    }
+    private func performProgressiveSwap(request: UUID, position: Double? = nil) {
+        guard token == request, let handle = progressive, let track = current else { return }
+        progressiveSwapPending = false
+        let target = position ?? elapsed
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await self.installItem(url: handle.fileURL, track: track, position: target, request: request)
+                self.installedBytesAtInstall = handle.progress.bytes
+                PlaybackDiagnostics.shared.record("progressive_swapped",["request":request.uuidString,"position":target,"bytes":handle.progress.bytes])
+            } catch {
+                guard self.token == request else { return }
+                if !OperationCancellation.contains(error) { self.report(error) }
+            }
         }
     }
 
@@ -465,6 +570,7 @@ enum PlaybackClock {
     func stop() {
         pause(); prefetchTask = nil; prefetchKey = nil; prefetchIdentity = nil; token = UUID(); seekGeneration = UUID(); pendingPosition = nil; restoreInFlight = false
         artworkTask?.cancel(); clearObserver(); itemObserver = nil; player.replaceCurrentItem(with: nil)
+        progressive?.cancel(); progressive = nil; playingFromProgressive = false
         let old = prepared, next = prefetched?.song; prepared = nil; prefetched = nil; preparationTask = nil
         Task { await SongBuffer.shared.release(old); await SongBuffer.shared.release(next) }
         localURL = nil; queue = []; elapsed = 0; duration = 0; artwork = nil; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -529,6 +635,9 @@ enum PlaybackClock {
          "progress_interval": visible ? 1 : 30, "tap_status": CMGetAudioEffectsStatus(), "tap_frames": CMGetAudioEffectsFrames(), "error": error,
          "queue_index":index,"queue_count":queue.count,"wanted_playback":wantedPlayback,"player_rate":player.rate,"restore_in_flight":restoreInFlight,"cache_mb":UserDefaults.standard.integer(forKey:"cacheMB")]
         fields["radio_retry_count"] = radioRetryCount
+        fields["progressive_bytes"] = progressive?.progress.bytes ?? 0
+        fields["playing_from_progressive"] = playingFromProgressive
+        fields["progressive_preroll_seconds"] = installedPartialSeconds
         fields["audio_interrupted"] = interruptedPlayback
         fields["thermal_state"] = ProcessInfo.processInfo.thermalState.rawValue
         fields["low_power_mode"] = ProcessInfo.processInfo.isLowPowerModeEnabled

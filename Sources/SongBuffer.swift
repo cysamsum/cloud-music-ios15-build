@@ -153,3 +153,190 @@ actor SongBuffer {
         try? FileManager.default.removeItem(at: song.url)
     }
 }
+
+// AVSub 式渐进缓冲:下载 Subsonic 流的同时把字节追加写进本地文件
+// (对应 CachingChannelWrapperFileBuffer 的 didReceiveData/cacheTrackData),
+// 播放不必等整首歌下完,达到预滚阈值即可开始,之后继续写满整个文件。
+enum ProgressivePolicy {
+    static func bytesPerSecond(bitRateKbps: Int) -> Double { Double(max(bitRateKbps, 32)) * 125 }
+    /// 预滚字节:约 20 秒音频,限制在 768 KB 到 4 MB 之间,慢网也能很快出声。
+    static func preRollBytes(expectedDuration: Double, bitRateKbps: Int) -> Int64 {
+        let seconds = min(20, max(6, expectedDuration.isFinite && expectedDuration > 0 ? expectedDuration : 20))
+        let raw = seconds * bytesPerSecond(bitRateKbps: bitRateKbps)
+        return Int64(min(max(raw, 768 * 1024), 4 * 1024 * 1024))
+    }
+    /// 完整文件就绪后,何时把播放项换到已写满的本地文件。
+    static func shouldSwap(elapsed: Double, partialSeconds: Double, ready: Bool) -> Bool {
+        guard ready else { return false }
+        return elapsed < 3 || elapsed >= partialSeconds - 4
+    }
+    enum EndAction { case swap, retry, wait, stop }
+    /// 部分文件播到末尾时的处置:已下完就换文件;失败且还有重试名额就重下;还在下就等。
+    static func endAction(ready: Bool, failed: Bool, retries: Int) -> EndAction {
+        if ready { return .swap }
+        if failed { return retries < 2 ? .retry : .stop }
+        return .wait
+    }
+}
+
+final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    static let fileLimit: Int64 = 64 * 1024 * 1024
+    let fileURL: URL
+    let streamURL: URL
+    let expectedDuration: Double
+    let preRollBytes: Int64
+    let partialSeconds: Double
+    private let idleTimeout: Double
+    private let totalTimeout: Double
+    private let session: URLSession
+    private let lock = NSLock()
+    private let file: FileHandle
+    private var task: URLSessionDataTask?
+    private var response: HTTPURLResponse?
+    private var preRollFired = false
+    private var finished = false
+    private var bytes: Int64 = 0
+    private var lastProgress = ProcessInfo.processInfo.systemUptime
+    private var startedAt = ProcessInfo.processInfo.systemUptime
+    private var lastReport = 0.0
+    private var prerollContinuation: CheckedContinuation<Void, Error>?
+    private let bufferID = UUID().uuidString
+    var onPreRoll: (() -> Void)?
+    var onComplete: ((PreparedSong) -> Void)?
+    var onFail: ((Error) -> Void)?
+    private(set) var completedSong: PreparedSong?
+    private(set) var failure: Error?
+    var progress: (bytes: Int64, idle: Double) {
+        lock.lock(); defer { lock.unlock() }
+        return (bytes, ProcessInfo.processInfo.systemUptime - lastProgress)
+    }
+    init(url: URL, expectedDuration: Double, bitRateKbps: Int, directory: URL? = nil, idleTimeout: Double = 45, totalTimeout: Double = 600) {
+        self.expectedDuration = expectedDuration
+        self.idleTimeout = idleTimeout; self.totalTimeout = totalTimeout
+        preRollBytes = ProgressivePolicy.preRollBytes(expectedDuration: expectedDuration, bitRateKbps: bitRateKbps)
+        partialSeconds = Double(preRollBytes) / ProgressivePolicy.bytesPerSecond(bitRateKbps: bitRateKbps)
+        self.streamURL = url
+        let root = directory ?? SongBuffer.shared.root
+        fileURL = root.appendingPathComponent(UUID().uuidString + ".mp3")
+        FileManager.default.createFile(atPath: fileURL.path, contents: nil)
+        file = try! FileHandle(forWriting: url: fileURL)
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = idleTimeout; config.timeoutIntervalForResource = totalTimeout
+        config.urlCache = nil; config.httpCookieStorage = nil; config.httpMaximumConnectionsPerHost = 2
+        session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        super.init()
+    }
+    deinit { try? file.close() }
+    func start() {
+        var request = URLRequest(url: streamURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: idleTimeout)
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        task = session.dataTask(with: request)
+        task?.resume()
+        PlaybackDiagnostics.shared.record("progressive_download_started", ["buffer_id": bufferID, "expected_duration": expectedDuration, "pre_roll_bytes": preRollBytes, "endpoint_id": PlaybackDiagnostics.identity(streamURL.host ?? "")])
+        let idle = idleTimeout, total = totalTimeout
+        Task { [weak self] in
+            guard let self else { return }
+            while true {
+                try? await Task.sleep(for: .seconds(min(1, max(0.05, idle / 4))))
+                let progress = self.progress
+                if progress.idle >= idle || ProcessInfo.processInfo.systemUptime - self.startedAt >= total {
+                    PlaybackDiagnostics.shared.record("progressive_watchdog_timeout", ["buffer_id": self.bufferID, "bytes": progress.bytes, "idle_seconds": progress.idle])
+                    self.fail(URLError(.timedOut))
+                    return
+                }
+                if self.finished { return }
+            }
+        }
+    }
+    func waitPreRoll() async throws {
+        if preRollFired { return }
+        if let failure { throw failure }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            lock.lock(); prerollContinuation = continuation; lock.unlock()
+            if preRollFired { continuation.resume() }
+        }
+    }
+    func cancel() {
+        lock.lock(); let wasFinished = finished; lock.unlock()
+        task?.cancel()
+        if !wasFinished { try? FileManager.default.removeItem(at: fileURL) }
+    }
+    private func firePreRoll() {
+        lock.lock()
+        let continuation = prerollContinuation; prerollContinuation = nil
+        preRollFired = true
+        lock.unlock()
+        continuation?.resume()
+        onPreRoll?()
+    }
+    private func fail(_ error: Error) {
+        lock.lock()
+        guard !finished else { lock.unlock(); return }
+        finished = true; failure = error
+        let continuation = prerollContinuation; prerollContinuation = nil
+        let keep = preRollFired
+        lock.unlock()
+        task?.cancel()
+        if !keep { try? FileManager.default.removeItem(at: fileURL) }
+        PlaybackDiagnostics.shared.record("progressive_download_failed", PlaybackDiagnostics.failure(error).merging(["buffer_id": bufferID, "bytes": progress.bytes]) { _, new in new })
+        continuation?.resume(throwing: error)
+        onFail?(error)
+    }
+    private func succeed() {
+        lock.lock()
+        guard !finished else { lock.unlock(); return }
+        finished = true
+        let size = bytes
+        lock.unlock()
+        Task { [fileURL, expectedDuration, bufferID] in
+            do {
+                try ProgressiveSongBuffer.validateSize(size, expected: response?.expectedContentLength ?? -1)
+                let asset = AVURLAsset(url: fileURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+                let duration = try await asset.load(.duration).seconds
+                guard !(try await asset.loadTracks(withMediaType: .audio)).isEmpty else { throw MusicError("服务器返回的文件没有可播放音轨") }
+                try ProgressiveSongBuffer.validateDuration(duration, expected: expectedDuration)
+                let song = PreparedSong(url: fileURL, duration: duration, temporary: true)
+                PlaybackDiagnostics.shared.record("progressive_download_completed", ["buffer_id": bufferID, "bytes": size, "actual_duration": duration])
+                lock.lock(); completedSong = song; lock.unlock()
+                onComplete?(song)
+            } catch {
+                PlaybackDiagnostics.shared.record("progressive_validation_failed", PlaybackDiagnostics.failure(error).merging(["buffer_id": bufferID]) { _, new in new })
+                onFail?(error)
+            }
+        }
+    }
+    static func validateSize(_ size: Int64, expected: Int64) throws {
+        guard size > 0, size <= fileLimit else { throw MusicError("歌曲为空或超过 64 MB 临时缓冲上限") }
+        guard expected <= 0 || expected == size else { throw URLError(.networkConnectionLost) }
+    }
+    static func validateDuration(_ duration: Double, expected: Double) throws {
+        guard duration.isFinite, duration > 0 else { throw MusicError("无法读取歌曲时长,请检查服务器 MP3 转码") }
+        if expected.isFinite, expected > 0, abs(duration - expected) > max(10, expected * 0.05) {
+            throw MusicError("服务器返回的音频时长与歌曲不符,已停止播放,避免截断或重复。请检查服务器转码和曲库时长。")
+        }
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock(); lastProgress = ProcessInfo.processInfo.systemUptime; bytes += Int64(data.count); let current = bytes; lock.unlock()
+        try? file.write(contentsOf: data)
+        if current - lastReport >= 512 * 1024 {
+            lastReport = current
+            PlaybackDiagnostics.shared.record("progressive_download_progress", ["buffer_id": bufferID, "bytes": current, "pre_roll_bytes": preRollBytes])
+        }
+        if !preRollFired, current >= preRollBytes { firePreRoll() }
+    }
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if let http = response as? HTTPURLResponse { lock.lock(); self.response = http; lock.unlock() }
+        completionHandler(.allow)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error { fail(error); return }
+        guard let http = response as? HTTPURLResponse else { fail(URLError(.badServerResponse)); return }
+        guard http.statusCode == 200 else { fail(ServerHTTPError(status: http.statusCode)); return }
+        succeed()
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        guard let old = task.originalRequest?.url, let new = request.url,
+              old.host == new.host, old.port == new.port, old.scheme == new.scheme else { completionHandler(nil); return }
+        completionHandler(request)
+    }
+}
