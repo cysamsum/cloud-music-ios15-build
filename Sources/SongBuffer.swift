@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import Darwin
 
 enum OperationCancellation {
     static func contains(_ error: Error) -> Bool {
@@ -219,7 +220,8 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         let root = directory ?? SongBuffer.shared.root
         fileURL = root.appendingPathComponent(UUID().uuidString + ".mp3")
         FileManager.default.createFile(atPath: fileURL.path, contents: nil)
-        file = FileManager.default.openFile(atPath: fileURL.path, contents: nil, delegates: nil) ?? FileHandle.nullDevice
+        let fd = open(fileURL.path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+        file = FileHandle(descriptor: fd)
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = idleTimeout; config.timeoutIntervalForResource = totalTimeout
         config.urlCache = nil; config.httpCookieStorage = nil; config.httpMaximumConnectionsPerHost = 2
