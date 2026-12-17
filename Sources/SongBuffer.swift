@@ -198,7 +198,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
     private var bytes: Int64 = 0
     private var lastProgress = ProcessInfo.processInfo.systemUptime
     private var startedAt = ProcessInfo.processInfo.systemUptime
-    private var lastReport = 0.0
+    private var lastReport: Int64 = 0
     private var prerollContinuation: CheckedContinuation<Void, Error>?
     private let bufferID = UUID().uuidString
     var onPreRoll: (() -> Void)?
@@ -219,7 +219,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         let root = directory ?? SongBuffer.shared.root
         fileURL = root.appendingPathComponent(UUID().uuidString + ".mp3")
         FileManager.default.createFile(atPath: fileURL.path, contents: nil)
-        file = try! FileHandle(forWritingAt: fileURL)
+        file = FileManager.default.openFile(atPath: fileURL.path, contents: nil, delegates: nil) ?? FileHandle.nullDevice
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = idleTimeout; config.timeoutIntervalForResource = totalTimeout
         config.urlCache = nil; config.httpCookieStorage = nil; config.httpMaximumConnectionsPerHost = 2
