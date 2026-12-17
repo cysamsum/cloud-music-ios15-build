@@ -219,7 +219,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         let root = directory ?? SongBuffer.shared.root
         fileURL = root.appendingPathComponent(UUID().uuidString + ".mp3")
         FileManager.default.createFile(atPath: fileURL.path, contents: nil)
-        file = try! FileHandle(forWriting: url: fileURL)
+        file = try! FileHandle(forWritingAt: fileURL)
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = idleTimeout; config.timeoutIntervalForResource = totalTimeout
         config.urlCache = nil; config.httpCookieStorage = nil; config.httpMaximumConnectionsPerHost = 2
