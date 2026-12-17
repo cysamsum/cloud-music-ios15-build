@@ -327,7 +327,7 @@ enum PlaybackClock {
         var lastError: Error = MusicError("没有可用的服务器地址")
         for _ in 0..<3 {
             do {
-                let handle = try MusicPlayer.startProgressive(track, endpoint: endpoint, request: request)
+                let handle = try startProgressive(track, endpoint: endpoint, request: request)
                 progressive = handle
                 try await handle.waitPreRoll()
                 attemptedRoutes.insert(endpoint.address)
@@ -345,7 +345,7 @@ enum PlaybackClock {
         }
         throw lastError
     }
-    private static func startProgressive(_ track: Track, endpoint: Server, request: UUID) throws -> ProgressiveSongBuffer {
+    private func startProgressive(_ track: Track, endpoint: Server, request: UUID) throws -> ProgressiveSongBuffer {
         let url = try Library(server: endpoint).stream(track)
         let handle = ProgressiveSongBuffer(url: url, expectedDuration: track.duration, bitRateKbps: UserDefaults.standard.integer(forKey: "streamBitRate"))
         handle.onComplete = { [weak self] song in Task { @MainActor in self?.progressiveCompleted(song, request: request) } }
@@ -376,7 +376,7 @@ enum PlaybackClock {
             Task { [weak self] in
                 guard let self else { return }
                 do {
-                    let handle = try MusicPlayer.startProgressive(track, endpoint: endpoint, request: request)
+                    let handle = try self.startProgressive(track, endpoint: endpoint, request: request)
                     self.progressive = handle
                     try await handle.waitPreRoll()
                     self.installedPartialSeconds = handle.partialSeconds
