@@ -189,7 +189,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
     let partialSeconds: Double
     private let idleTimeout: Double
     private let totalTimeout: Double
-    private let session: URLSession
+    private var session: URLSession!
     private let lock = NSLock()
     private let file: FileHandle
     private var task: URLSessionDataTask?
