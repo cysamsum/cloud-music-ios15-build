@@ -225,8 +225,8 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = idleTimeout; config.timeoutIntervalForResource = totalTimeout
         config.urlCache = nil; config.httpCookieStorage = nil; config.httpMaximumConnectionsPerHost = 2
-        session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         super.init()
+        session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
     }
     deinit { try? file.close() }
     func start() {
