@@ -349,7 +349,8 @@ enum PlaybackClock {
             do {
                 let adopted = nextPreload?.key == PlaybackDiagnostics.identity(track.key) ? nextPreload?.handle : nil
                 nextPreload = nil
-                let handle = adopted ?? try startProgressive(track, endpoint: endpoint, request: request)
+                let handle: ProgressiveSongBuffer
+                if let adopted { handle = adopted } else { handle = try startProgressive(track, endpoint: endpoint, request: request) }
                 progressive = handle
                 try await handle.waitPreRoll()
                 attemptedRoutes.insert(endpoint.address)
