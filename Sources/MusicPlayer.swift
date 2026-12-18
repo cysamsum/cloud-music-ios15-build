@@ -48,6 +48,8 @@ enum PlaybackClock {
     private var installedBytesAtInstall: Int64 = 0
     private var progressiveRetries = 0
     private var progressiveSwapPending = false
+    private var nextPreload: (key: String, handle: ProgressiveSongBuffer)?
+    private var shuffleBag: [Int] = []
     private var prepared: PreparedSong?
     private var prefetched: (key: String, identity: String, song: PreparedSong, server: Server)?
     private var attemptedRoutes = Set<String>()
@@ -86,7 +88,7 @@ enum PlaybackClock {
             Task { @MainActor in
                 guard let self, self.wantedPlayback, note.object as? AVPlayerItem === self.player.currentItem else { return }
                 PlaybackDiagnostics.shared.record("item_ended",self.diagnosticSnapshot())
-                if self.playingFromProgressive, self.elapsed < self.duration - 2 { self.progressiveBufferEnd(request: self.token); return }
+                if self.playingFromProgressive, let handle = self.progressive, self.elapsed < self.duration - 2, handle.completedSong == nil, handle.failure == nil { self.progressiveBufferEnd(request: self.token); return }
                 if self.current?.kind == "radio" { self.recoverRadio(reason:"stream_ended") }
                 else { await self.next(reason:"natural_end") }
             }
@@ -184,6 +186,9 @@ enum PlaybackClock {
            ProgressivePolicy.shouldSwap(elapsed: elapsed, partialSeconds: installedPartialSeconds, ready: true) {
             performProgressiveSwap(request: token)
         }
+        if current?.kind == "song", duration > 0, elapsed >= duration - ProgressivePolicy.preloadLead, nextPreload == nil, let nextIndex = nextQueueIndex() {
+            startNextPreload(at: nextIndex)
+        }
         if publish {
             if let prepared, prepared.duration > 0 { if abs(duration - prepared.duration) > 0.01 { duration = prepared.duration } }
             else if let value = player.currentItem?.duration.seconds, value.isFinite, value > 0, current?.kind != "radio" { duration = value }
@@ -216,7 +221,7 @@ enum PlaybackClock {
         preparationTask?.cancel(); preparationTask = nil; prefetchTask?.cancel(); prefetchTask = nil
         recoveryTask?.cancel(); recoveryTask = nil; stallTask?.cancel(); artworkTask?.cancel()
         seekGeneration = UUID(); pendingPosition = nil; restoreInFlight = false; lastTimelinePosition = nil
-        progressive?.cancel(); progressive = nil; playingFromProgressive = false; installedPartialSeconds = 0; installedBytesAtInstall = 0; progressiveRetries = 0; progressiveSwapPending = false
+        progressive?.cancel(); progressive = nil; playingFromProgressive = false; installedPartialSeconds = 0; installedBytesAtInstall = 0; progressiveRetries = 0; progressiveSwapPending = false; nextPreload?.handle.cancel(); nextPreload = nil; shuffleBag = []
         player.pause(); clearObserver(); itemObserver = nil; player.replaceCurrentItem(with: nil)
         let old = prepared; prepared = nil; await SongBuffer.shared.release(old)
         if buffered == nil { await SongBuffer.shared.release(discarded?.song) }
@@ -302,6 +307,21 @@ enum PlaybackClock {
         }
         return result
     }
+    private func nextQueueIndex() -> Int? {
+        guard !queue.isEmpty else { return nil }
+        if shuffle, queue.count > 1 { return shuffleBag.isEmpty ? nil : shuffleBag.first }
+        return queue.indices.contains(index + 1) ? index + 1 : (repeatQueue ? 0 : nil)
+    }
+    private func startNextPreload(at nextIndex: Int) {
+        guard queue.indices.contains(nextIndex) else { return }
+        let track = queue[nextIndex]
+        guard track.kind == "song" else { return }
+        do {
+            let handle = try startProgressive(track, endpoint: Credentials.load(), request: token)
+            nextPreload = (PlaybackDiagnostics.identity(track.key), handle)
+            PlaybackDiagnostics.shared.record("next_preload_started", ["request": token.uuidString, "track_key": nextPreload?.key ?? "", "lead_seconds": ProgressivePolicy.preloadLead])
+        } catch { PlaybackDiagnostics.shared.record("next_preload_failed", ["request": token.uuidString, "track_key": PlaybackDiagnostics.identity(track.key)]) }
+    }
     private func prefetchNext(request: UUID, server: Server) {
         // Only one predictable next song: no background catalogue/cover/lyrics scan.
         guard !shuffle, queue.indices.contains(index + 1), queue[index + 1].kind == "song" else { return }
@@ -327,7 +347,9 @@ enum PlaybackClock {
         var lastError: Error = MusicError("没有可用的服务器地址")
         for _ in 0..<3 {
             do {
-                let handle = try startProgressive(track, endpoint: endpoint, request: request)
+                let adopted = nextPreload?.key == PlaybackDiagnostics.identity(track.key) ? nextPreload?.handle : nil
+                nextPreload = nil
+                let handle = adopted ?? try startProgressive(track, endpoint: endpoint, request: request)
                 progressive = handle
                 try await handle.waitPreRoll()
                 attemptedRoutes.insert(endpoint.address)
@@ -534,7 +556,11 @@ enum PlaybackClock {
     func next(reason: String = "user_or_shortcut") async {
         PlaybackDiagnostics.shared.record("next_requested",diagnosticSnapshot().merging(["reason":reason]) { _,new in new })
         guard !queue.isEmpty else { return }
-        let next = shuffle && queue.count > 1 ? queue.indices.filter { $0 != index }.randomElement()! : index + 1
+        var next = index + 1
+        if shuffle, queue.count > 1 {
+            if shuffleBag.isEmpty { shuffleBag = queue.indices.filter { $0 != index }.shuffled() }
+            if !shuffleBag.isEmpty { next = shuffleBag.removeFirst() }
+        }
         if next >= queue.count && !repeatQueue { pause(); return }
         do { try await play(queue, at: next % queue.count) } catch { report(error) }
     }
@@ -570,7 +596,7 @@ enum PlaybackClock {
     func stop() {
         pause(); prefetchTask = nil; prefetchKey = nil; prefetchIdentity = nil; token = UUID(); seekGeneration = UUID(); pendingPosition = nil; restoreInFlight = false
         artworkTask?.cancel(); clearObserver(); itemObserver = nil; player.replaceCurrentItem(with: nil)
-        progressive?.cancel(); progressive = nil; playingFromProgressive = false
+        progressive?.cancel(); progressive = nil; playingFromProgressive = false; nextPreload?.handle.cancel(); nextPreload = nil
         let old = prepared, next = prefetched?.song; prepared = nil; prefetched = nil; preparationTask = nil
         Task { await SongBuffer.shared.release(old); await SongBuffer.shared.release(next) }
         localURL = nil; queue = []; elapsed = 0; duration = 0; artwork = nil; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil

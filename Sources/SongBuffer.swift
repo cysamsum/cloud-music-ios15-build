@@ -171,6 +171,8 @@ enum ProgressivePolicy {
         guard ready else { return false }
         return elapsed < 3 || elapsed >= partialSeconds - 4
     }
+    /// 当前曲结束前 10 秒预载下一曲的一部分(AVSub audioPreloadBuffer 式)。
+    static let preloadLead: Double = 10
     enum EndAction { case swap, retry, wait, stop }
     /// 部分文件播到末尾时的处置:已下完就换文件;失败且还有重试名额就重下;还在下就等。
     static func endAction(ready: Bool, failed: Bool, retries: Int) -> EndAction {
