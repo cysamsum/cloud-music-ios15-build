@@ -42,11 +42,10 @@ private final class ChunkedAudioFixture: @unchecked Sendable {
 
 final class ProgressiveBufferTests: XCTestCase {
     func testPreRollBytesClampedByBitrateAndDuration() {
-        XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 320), 4 * 1024 * 1024)
+        XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 320), 800_000)
         XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 64), 768 * 1024)
-        let mid = ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 128)
-        XCTAssertGreaterThan(mid, 768 * 1024)
-        XCTAssertLessThan(mid, 4 * 1024 * 1024)
+        XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 128), 768 * 1024)
+        XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 2000), 4 * 1024 * 1024)
         XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 4, bitRateKbps: 128), 768 * 1024)
     }
     func testSwapPolicyOnlySwapsAtStartOrNearEnd() {
@@ -64,14 +63,19 @@ final class ProgressiveBufferTests: XCTestCase {
     func testProgressiveBufferStartsAtPreRollBeforeDownloadFinishes() async throws {
         var header = Data("RIFF\0\0\0\0WAVEfmt ".utf8)
         header += Data([0x10,0,0,0,1,0,1,0,0x80,0x3E,0,0,0x80,0x3E,0,0,2,0,16,0])
-        header += Data("data".utf8) + Data([0x00,0x00,0x00,0x00])
-        let body = Data(count: 1_600_000 - header.count)
+        header += Data("data".utf8)
+        let payload = 1_600_000 - header.count - 4
+        var sizeLE = Data(count: 4)
+        withUnsafeBytes(of: UInt32(payload).littleEndian) { sizeLE.replaceSubrange(0..<4, with: $0) }
+        header += sizeLE
+        let body = Data(count: payload)
         let first = header + Data(body.prefix(800_000 - header.count))
-        let second = Data(body.suffix(1_600_000 - first.count))
+        let second = Data(body.suffix(payload - 800_000))
         let fixture = ChunkedAudioFixture(chunks: [first, second], gap: 0.6)
         defer { fixture.stop() }
         let url = try await fixture.start()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let buffer = ProgressiveSongBuffer(url: url, expectedDuration: 0, bitRateKbps: 128, directory: folder)
         var completed = false
