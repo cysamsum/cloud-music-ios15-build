@@ -90,7 +90,7 @@ enum PlaybackClock {
             Task { @MainActor in
                 guard let self, self.wantedPlayback, note.object as? AVPlayerItem === self.player.currentItem else { return }
                 PlaybackDiagnostics.shared.record("item_ended",self.diagnosticSnapshot())
-                if self.elapsed >= self.duration - 1.5 { next(); return }
+                if self.elapsed >= self.duration - 1.5 { await self.next(); return }
         if self.playingFromProgressive, let handle = self.progressive, self.elapsed < self.duration - 2, handle.completedSong == nil, handle.failure == nil, !handle.isFinished { self.progressiveBufferEnd(request: self.token); return }
                 if self.current?.kind == "radio" { self.recoverRadio(reason:"stream_ended") }
                 else { await self.next(reason:"natural_end") }
