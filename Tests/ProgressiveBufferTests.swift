@@ -42,11 +42,11 @@ private final class ChunkedAudioFixture: @unchecked Sendable {
 
 final class ProgressiveBufferTests: XCTestCase {
     func testPreRollBytesClampedByBitrateAndDuration() {
-        XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 320), 800_000)
-        XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 64), 768 * 1024)
-        XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 128), 768 * 1024)
-        XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 2000), 4 * 1024 * 1024)
-        XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 4, bitRateKbps: 128), 768 * 1024)
+        XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 320), 480_000)
+        XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 64), 96_000)
+        XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 128), 192_000)
+        XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 2000), 3_000_000)
+        XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 4, bitRateKbps: 128), 65_536)
     }
     func testSwapPolicyOnlySwapsAtStartOrNearEnd() {
         XCTAssertFalse(ProgressivePolicy.shouldSwap(elapsed: 60, partialSeconds: 100, ready: false))
