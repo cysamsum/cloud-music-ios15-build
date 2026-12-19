@@ -46,6 +46,7 @@ enum PlaybackClock {
     private var playingFromProgressive = false
     private var installedPartialSeconds: Double = 0
     private var installedBytesAtInstall: Int64 = 0
+    private var waitStalls = 0
     private var progressiveRetries = 0
     private var progressiveSwapPending = false
     private var nextPreload: (key: String, handle: ProgressiveSongBuffer)?
@@ -89,7 +90,7 @@ enum PlaybackClock {
             Task { @MainActor in
                 guard let self, self.wantedPlayback, note.object as? AVPlayerItem === self.player.currentItem else { return }
                 PlaybackDiagnostics.shared.record("item_ended",self.diagnosticSnapshot())
-                if self.playingFromProgressive, let handle = self.progressive, self.elapsed < self.duration - 2, handle.completedSong == nil, handle.failure == nil { self.progressiveBufferEnd(request: self.token); return }
+                if self.playingFromProgressive, let handle = self.progressive, self.elapsed < self.duration - 2, handle.completedSong == nil, handle.failure == nil, !handle.isFinished { self.progressiveBufferEnd(request: self.token); return }
                 if self.current?.kind == "radio" { self.recoverRadio(reason:"stream_ended") }
                 else { await self.next(reason:"natural_end") }
             }
@@ -412,8 +413,9 @@ enum PlaybackClock {
                 }
             }
         case .wait:
-            if handle.progress.bytes > installedBytesAtInstall { performProgressiveSwap(request: request) }
-            else { Task { [weak self] in try? await Task.sleep(for: .seconds(2)); self?.progressiveBufferEnd(request: request) } }
+            if handle.progress.bytes > installedBytesAtInstall { waitStalls = 0; performProgressiveSwap(request: request) }
+            else if waitStalls >= 3 { waitStalls = 0; next() }
+            else { waitStalls += 1; Task { [weak self] in try? await Task.sleep(for: .seconds(2)); self?.progressiveBufferEnd(request: request) } }
         case .stop:
             error = "下载中断,已播放到缓冲末尾,请检查网络后重试"
             pause()

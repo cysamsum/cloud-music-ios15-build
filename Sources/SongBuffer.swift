@@ -198,7 +198,10 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
     private var response: HTTPURLResponse?
     private var preRollFired = false
     private var finished = false
+    var isFinished: Bool { finished }
     private let skipValidation: Bool
+    private let resumeBytes: Int64
+    private let resumeFile: URL?
     private var bytes: Int64 = 0
     private var lastProgress = ProcessInfo.processInfo.systemUptime
     private var startedAt = ProcessInfo.processInfo.systemUptime
@@ -214,8 +217,10 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         lock.lock(); defer { lock.unlock() }
         return (bytes, ProcessInfo.processInfo.systemUptime - lastProgress)
     }
-    init(url: URL, expectedDuration: Double, bitRateKbps: Int, directory: URL? = nil, idleTimeout: Double = 90, totalTimeout: Double = 900, skipValidation: Bool = false) {
+    init(url: URL, expectedDuration: Double, bitRateKbps: Int, directory: URL? = nil, idleTimeout: Double = 90, totalTimeout: Double = 900, skipValidation: Bool = false, resumeBytes: Int64 = 0, resumeFile: URL? = nil) {
         self.skipValidation = skipValidation
+        self.resumeBytes = resumeBytes
+        self.resumeFile = resumeFile
         self.expectedDuration = expectedDuration
         self.idleTimeout = idleTimeout; self.totalTimeout = totalTimeout
         preRollBytes = ProgressivePolicy.preRollBytes(expectedDuration: expectedDuration, bitRateKbps: bitRateKbps)
