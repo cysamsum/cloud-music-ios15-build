@@ -322,7 +322,9 @@ struct Library {
         #endif
         if let value = track.directURL, let url = URL(string: value), ["http", "https"].contains(url.scheme ?? "") { return url }
         guard !track.streamID.isEmpty else { throw MusicError("音频尚未在服务器准备完成") }
-        let requested=bitRate ?? UserDefaults.standard.integer(forKey:"streamBitRate")
+        let requested=bitRate ?? UserDefaults.standard.integer(forKey:"streamBitRate")
+        let cap = CellPathMonitor.cellular ? 128 : Int.max
+        let requested = min(requested, cap)
         let rate=[64,96,128,192,256,320].contains(requested) ? requested:320
         // Lossless source formats are decoded/transcoded on the Subsonic server.
         // Track inspection and offline downloads use this same MP3 stream URL.
@@ -348,3 +350,12 @@ enum MusicText {
         simplify(value).lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
     }
 }
+
+enum CellPathMonitor {
+    static let monitor = NWPathMonitor()
+    private(set) static var cellular = false
+    static let start: Void = {
+        monitor.pathUpdateHandler = { path in cellular = path.usesInterfaceType(.cellular) }
+        monitor.start(queue: DispatchQueue(label: "app.cloudmusic.cellpath", qos: .utility))
+    }()
+}
