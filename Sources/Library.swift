@@ -701,12 +701,4 @@ enum MusicText {
         simplify(value).lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
     }
 }
-
-enum CellPathMonitor {
-    static let monitor = NWPathMonitor()
-    private(set) static var cellular = false
-    static let start: Void = {
-        monitor.pathUpdateHandler = { path in cellular = path.usesInterfaceType(.cellular) }
-        monitor.start(queue: DispatchQueue(label: "app.cloudmusic.cellpath", qos: .utility))
-    }()
-}
+
