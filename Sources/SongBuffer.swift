@@ -167,8 +167,8 @@ final class GrowingFileLoader: NSObject, AVAssetResourceLoaderDelegate {
     func flush() { lock.lock(); let p = pending; pending = []; lock.unlock(); for r in p { serve(r) } }
     private func serve(_ r: AVAssetResourceLoadingRequest) {
         guard let dr = r.dataRequest else { r.finishLoading(); return }
-        if let info = r.contentInformationRequest { info.contentLength = totalBytes; info.byteRangeAccessSupported = true }
-        let off = dr.offset
+        if let info = r.contentInformationRequest { info.contentLength = totalBytes; info.isByteRangeAccessSupported = true }
+        let off = dr.currentOffset
         guard off < totalBytes else { r.finishLoading(); return }
         guard let fh = try? FileHandle(forReadingFrom: fileURL) else { r.finishLoading(); return }
         defer { try? fh.close() }
