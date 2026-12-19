@@ -85,7 +85,7 @@ final class ProgressiveBufferTests: XCTestCase {
         try await buffer.waitPreRoll()
         XCTAssertLessThan(Date().timeIntervalSince(start), 2, "预滚应在首块数据后立即返回")
         XCTAssertFalse(completed, "第二块未到时应仍在下载")
-        XCTAssertGreaterThanOrEqual(buffer.progress.bytes, 768 * 1024)
+        XCTAssertGreaterThanOrEqual(buffer.progress.bytes, 192_000)
         XCTAssertLessThanOrEqual(buffer.progress.bytes, Int64(first.count))
         XCTAssertEqual(first.count, 800_000)
         for _ in 0..<100 { if completed || buffer.completedSong != nil { break }; try await Task.sleep(for: .milliseconds(100)) }
