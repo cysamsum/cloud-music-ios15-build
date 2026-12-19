@@ -162,9 +162,9 @@ enum ProgressivePolicy {
     static func bytesPerSecond(bitRateKbps: Int) -> Double { Double(max(bitRateKbps, 32)) * 125 }
     /// 预滚字节:约 20 秒音频,限制在 768 KB 到 4 MB 之间,慢网也能很快出声。
     static func preRollBytes(expectedDuration: Double, bitRateKbps: Int) -> Int64 {
-        let seconds = min(20, max(6, expectedDuration.isFinite && expectedDuration > 0 ? expectedDuration : 20))
+        let seconds = min(12, max(4, expectedDuration.isFinite && expectedDuration > 0 ? expectedDuration : 12))
         let raw = seconds * bytesPerSecond(bitRateKbps: bitRateKbps)
-        return Int64(min(max(raw, 768 * 1024), 4 * 1024 * 1024))
+        return Int64(min(max(raw, 64 * 1024), 4 * 1024 * 1024))
     }
     /// 完整文件就绪后,何时把播放项换到已写满的本地文件。
     static func shouldSwap(elapsed: Double, partialSeconds: Double, ready: Bool) -> Bool {
