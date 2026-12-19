@@ -265,14 +265,9 @@ enum PlaybackClock {
             elapsed = PlaybackClock.position(resumeAt, duration: duration)
             attemptedRoutes.insert(result.1.address)
             try PlaybackAudioSession.activate(); EqualizerSettings.shared.apply()
-            try await installItem(url: result.0.url, track: track, position: elapsed, request: request)
+            try await installItem(url: result.0.url, track: track, server: result.1, position: elapsed, request: request)
             guard token == request else { throw CancellationError() }
             presentationRequest += 1; updateNowPlaying(); saveQueue()
-            artworkTask = Task {
-                let result = await ArtworkStore.shared.load(track, server: server, online: UserDefaults.standard.object(forKey: "autoAlbumCover") as? Bool ?? true)
-                guard !Task.isCancelled, token == request else { return }
-                artwork = result?.image; updateNowPlaying()
-            }
             prefetchNext(request: request, server: server)
         } catch {
             PlaybackDiagnostics.shared.record("play_request_failed",PlaybackDiagnostics.failure(error).merging(["request":request.uuidString,"still_current":token == request]) { _,new in new })
@@ -441,7 +436,7 @@ enum PlaybackClock {
         }
     }
 
-    private func installItem(url: URL, track: Track, position: Double, request: UUID) async throws {
+    private func installItem(url: URL, track: Track, server: Server, position: Double, request: UUID) async throws {
         seekGeneration = UUID(); restoreInFlight = false; lastTimelinePosition = nil
         PlaybackDiagnostics.shared.record("install_item",["request":request.uuidString,"local":url.isFileURL,"position":position,"kind":track.kind])
         pendingPosition = track.kind != "radio" && position > 0 ? position : nil
@@ -457,7 +452,8 @@ enum PlaybackClock {
                 var fields = self.diagnosticSnapshot(); if let error = item.error { fields.merge(PlaybackDiagnostics.failure(error)) { _,new in new } }
                 PlaybackDiagnostics.shared.record("item_status",fields)
                 if item.status == .failed { self.handleFailure(item.error ?? MusicError("服务器没有返回可播放音频")) }
-                else if item.status == .readyToPlay, let target = self.pendingPosition { self.finishResume(item: item, position: target, request: request) }
+                else if item.status == .readyToPlay { self.startArtwork(track: track, server: server, request: request) }
+                if item.status == .readyToPlay, let target = self.pendingPosition { self.finishResume(item: item, position: target, request: request) }
             }
         }
         clearObserver(); player.replaceCurrentItem(with: item); observeProgress()
@@ -483,6 +479,22 @@ enum PlaybackClock {
                 }
                 self.buffering = false; self.monitorStall(); self.updateNowPlaying(); self.savePosition()
             }
+        }
+    }
+    private func startArtwork(track: Track, server: Server, request: UUID) {
+        guard artworkTask == nil else { return }
+        artworkTask = Task {
+            let result = await ArtworkStore.shared.load(track, server: server, online: UserDefaults.standard.object(forKey: "autoAlbumCover") as? Bool ?? true)
+            guard !Task.isCancelled, token == request else { return }
+            artwork = result?.image; updateNowPlaying()
+        }
+    }
+    private func startArtwork(track: Track, server: Server, request: UUID) {
+        guard artworkTask == nil else { return }
+        artworkTask = Task {
+            let result = await ArtworkStore.shared.load(track, server: server, online: UserDefaults.standard.object(forKey: "autoAlbumCover") as? Bool ?? true)
+            guard !Task.isCancelled, token == request else { return }
+            artwork = result?.image; updateNowPlaying()
         }
     }
     private func monitorStall() {
