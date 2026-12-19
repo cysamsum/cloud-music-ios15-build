@@ -426,7 +426,7 @@ enum PlaybackClock {
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await self.installItem(url: handle.fileURL, track: track, position: target, request: request)
+                try await self.installItem(url: handle.fileURL, track: track, server: Credentials.load(), position: target, request: request)
                 self.installedBytesAtInstall = handle.progress.bytes
                 PlaybackDiagnostics.shared.record("progressive_swapped",["request":request.uuidString,"position":target,"bytes":handle.progress.bytes])
             } catch {
@@ -481,14 +481,6 @@ enum PlaybackClock {
             }
         }
     }
-    private func startArtwork(track: Track, server: Server, request: UUID) {
-        guard artworkTask == nil else { return }
-        artworkTask = Task {
-            let result = await ArtworkStore.shared.load(track, server: server, online: UserDefaults.standard.object(forKey: "autoAlbumCover") as? Bool ?? true)
-            guard !Task.isCancelled, token == request else { return }
-            artwork = result?.image; updateNowPlaying()
-        }
-    }
     private func startArtwork(track: Track, server: Server, request: UUID) {
         guard artworkTask == nil else { return }
         artworkTask = Task {
@@ -530,7 +522,7 @@ enum PlaybackClock {
                 try await Task.sleep(for: .seconds(delay))
                 guard self.token == request, self.wantedPlayback, !self.interruptedPlayback else { return }
                 try PlaybackAudioSession.activate()
-                try await self.installItem(url:url,track:track,position:0,request:request)
+                try await self.installItem(url:url,track:track,server:Credentials.load(),position:0,request:request)
                 self.error = ""; self.updateNowPlaying()
                 PlaybackDiagnostics.shared.record("radio_reconnect_installed",["attempt":attempt])
             } catch {
@@ -558,7 +550,7 @@ enum PlaybackClock {
                 let source = try await Library().playbackSource(track, excluding: self.attemptedRoutes)
                 guard !Task.isCancelled, self.token == request, self.wantedPlayback else { return }
                 self.attemptedRoutes.insert(source.server.address); self.player.pause(); self.elapsed = position
-                try await self.installItem(url: source.url, track: track, position: position, request: request)
+                try await self.installItem(url: source.url, track: track, server: Credentials.load(), position: position, request: request)
                 self.error = ""; self.updateNowPlaying()
             } catch {
                 guard self.token == request, !OperationCancellation.contains(error) else { return }
@@ -699,7 +691,7 @@ enum PlaybackClock {
     func debugResumeLocal(_ url: URL, track: Track, position: Double) async throws {
         stop(); token = UUID(); wantedPlayback = true; queue = [track]; index = 0; elapsed = position; duration = track.duration; localURL = url
         prepared = PreparedSong(url: url, duration: track.duration, temporary: false)
-        try PlaybackAudioSession.activate(); try await installItem(url: url, track: track, position: position, request: token)
+        try PlaybackAudioSession.activate(); try await installItem(url: url, track: track, server: Credentials.load(), position: position, request: token)
     }
     func debugSetVisible(_ value: Bool) { setVisible(value) }
     #endif
