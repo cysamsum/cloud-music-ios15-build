@@ -166,16 +166,16 @@ final class GrowingFileLoader: NSObject, AVAssetResourceLoaderDelegate {
     init(fileURL: URL, totalBytes: Int64) { self.fileURL = fileURL; self.totalBytes = totalBytes; super.init() }
     func flush() { lock.lock(); let p = pending; pending = []; lock.unlock(); for r in p { serve(r) } }
     private func serve(_ r: AVAssetResourceLoadingRequest) {
-        let off = r.dataRequest.offset
-        if let info = r.contentInformationRequest { info.byteRangeLength = max(0, totalBytes - off); info.isByteRangeAccessSupported = true }
+        guard let dr = r.dataRequest else { r.finishLoading(); return }
+        if let info = r.contentInformationRequest { info.contentLength = totalBytes; info.byteRangeAccessSupported = true }
+        let off = dr.offset
         guard off < totalBytes else { r.finishLoading(); return }
         guard let fh = try? FileHandle(forReadingFrom: fileURL) else { r.finishLoading(); return }
         defer { try? fh.close() }
         _ = fh.seek(toFileOffset: UInt64(off))
-        let want = min(Int64(max(r.dataRequest.maximumLength, 1)), totalBytes - off)
-        let data = fh.readData(ofLength: Int(min(want, 262144)))
+        let data = fh.readData(ofLength: 262144)
         if data.isEmpty { lock.lock(); pending.append(r); lock.unlock(); return }
-        r.dataRequest.respond(with: data)
+        dr.respond(with: data)
         if off + Int64(data.count) >= totalBytes { r.finishLoading() }
     }
     func resourceLoader(_ loader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool { serve(request); return true }
