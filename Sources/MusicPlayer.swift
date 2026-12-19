@@ -49,6 +49,7 @@ enum PlaybackClock {
     private var progressiveRetries = 0
     private var progressiveSwapPending = false
     private var nextPreload: (key: String, handle: ProgressiveSongBuffer)?
+    private var progressiveServer: Server?
     private var shuffleBag: [Int] = []
     private var prepared: PreparedSong?
     private var prefetched: (key: String, identity: String, song: PreparedSong, server: Server)?
@@ -221,7 +222,7 @@ enum PlaybackClock {
         preparationTask?.cancel(); preparationTask = nil; prefetchTask?.cancel(); prefetchTask = nil
         recoveryTask?.cancel(); recoveryTask = nil; stallTask?.cancel(); artworkTask?.cancel()
         seekGeneration = UUID(); pendingPosition = nil; restoreInFlight = false; lastTimelinePosition = nil
-        progressive?.cancel(); progressive = nil; playingFromProgressive = false; installedPartialSeconds = 0; installedBytesAtInstall = 0; progressiveRetries = 0; progressiveSwapPending = false; nextPreload?.handle.cancel(); nextPreload = nil; shuffleBag = []
+        progressive?.cancel(); progressive = nil; playingFromProgressive = false; installedPartialSeconds = 0; installedBytesAtInstall = 0; progressiveRetries = 0; progressiveSwapPending = false; nextPreload?.handle.cancel(); nextPreload = nil; shuffleBag = []; progressiveServer = nil
         player.pause(); clearObserver(); itemObserver = nil; player.replaceCurrentItem(with: nil)
         let old = prepared; prepared = nil; await SongBuffer.shared.release(old)
         if buffered == nil { await SongBuffer.shared.release(discarded?.song) }
@@ -356,6 +357,7 @@ enum PlaybackClock {
                 attemptedRoutes.insert(endpoint.address)
                 installedPartialSeconds = handle.partialSeconds
                 playingFromProgressive = true
+                progressiveServer = endpoint
                 PlaybackDiagnostics.shared.record("progressive_preroll",["request":request.uuidString,"bytes":handle.progress.bytes,"pre_roll_bytes":handle.preRollBytes,"partial_seconds":handle.partialSeconds,"endpoint_id":PlaybackDiagnostics.identity(endpoint.identity)])
                 return (PreparedSong(url: handle.fileURL, duration: track.duration, temporary: true), endpoint)
             } catch {
@@ -371,14 +373,18 @@ enum PlaybackClock {
     private func startProgressive(_ track: Track, endpoint: Server, request: UUID) throws -> ProgressiveSongBuffer {
         let url = try Library(server: endpoint).stream(track)
         let handle = ProgressiveSongBuffer(url: url, expectedDuration: track.duration, bitRateKbps: UserDefaults.standard.integer(forKey: "streamBitRate"))
-        handle.onComplete = { [weak self] song in Task { @MainActor in self?.progressiveCompleted(song, request: request) } }
+        handle.onComplete = { [weak self] song in Task { @MainActor in await self?.progressiveCompleted(song, request: request) } }
         handle.onFail = { [weak self] error in Task { @MainActor in self?.progressiveFailed(error, request: request) } }
         handle.start()
         return handle
     }
-    private func progressiveCompleted(_ song: PreparedSong, request: UUID) {
+    private func progressiveCompleted(_ song: PreparedSong, request: UUID) async {
         guard token == request, playingFromProgressive else { return }
         progressiveSwapPending = true
+        if await AudioCache.shared.limit > 0, let track = current, let server = progressiveServer {
+            do { if try await AudioCache.shared.retainComplete(song, track: track, server: server, protect: localURL) != nil { cacheStatus = "歌曲已自动保存到离线缓存"; cacheRevision += 1 } }
+            catch { PlaybackDiagnostics.shared.record("automatic_cache_failed", PlaybackDiagnostics.failure(error).merging(["track_key": PlaybackDiagnostics.identity(track.key), "path": "progressive"]) { _, new in new }) }
+        }
         if ProgressivePolicy.shouldSwap(elapsed: elapsed, partialSeconds: installedPartialSeconds, ready: true) { performProgressiveSwap(request: request) }
     }
     private func progressiveFailed(_ failure: Error, request: UUID) {
@@ -403,6 +409,7 @@ enum PlaybackClock {
                     self.progressive = handle
                     try await handle.waitPreRoll()
                     self.installedPartialSeconds = handle.partialSeconds
+                    self.progressiveServer = endpoint
                     self.performProgressiveSwap(request: request, position: 0)
                 } catch {
                     guard self.token == request else { return }
@@ -598,7 +605,7 @@ enum PlaybackClock {
     func stop() {
         pause(); prefetchTask = nil; prefetchKey = nil; prefetchIdentity = nil; token = UUID(); seekGeneration = UUID(); pendingPosition = nil; restoreInFlight = false
         artworkTask?.cancel(); clearObserver(); itemObserver = nil; player.replaceCurrentItem(with: nil)
-        progressive?.cancel(); progressive = nil; playingFromProgressive = false; nextPreload?.handle.cancel(); nextPreload = nil
+        progressive?.cancel(); progressive = nil; playingFromProgressive = false; nextPreload?.handle.cancel(); nextPreload = nil; progressiveServer = nil
         let old = prepared, next = prefetched?.song; prepared = nil; prefetched = nil; preparationTask = nil
         Task { await SongBuffer.shared.release(old); await SongBuffer.shared.release(next) }
         localURL = nil; queue = []; elapsed = 0; duration = 0; artwork = nil; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
