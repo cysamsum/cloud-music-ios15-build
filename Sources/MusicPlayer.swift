@@ -403,7 +403,7 @@ enum PlaybackClock {
                 do {
                     let handle = try self.startProgressive(track, endpoint: endpoint, request: request)
                     self.progressive = handle
-                    try await handle.waitPreRoll()
+                    _ = try await withThrowingTaskGroup(of: Bool.self) { g in g.addTask { try await handle.waitPreRoll(); return true }; g.addTask { try await Task.sleep(for: .seconds(8)); return false }; let r = try await g.next(); g.cancelAll(); return r }
                     self.installedPartialSeconds = handle.partialSeconds
                     self.progressiveServer = endpoint
                     self.performProgressiveSwap(request: request, position: 0)
