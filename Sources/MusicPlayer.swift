@@ -429,6 +429,8 @@ enum PlaybackClock {
             guard let self else { return }
             do {
                 try await self.installItem(url: handle.fileURL, track: track, server: Credentials.load(), position: target, request: request)
+                try? await PlaybackAudioSession.activate()
+                EqualizerSettings.shared.apply()
                 self.installedBytesAtInstall = handle.progress.bytes
                 PlaybackDiagnostics.shared.record("progressive_swapped",["request":request.uuidString,"position":target,"bytes":handle.progress.bytes])
             } catch {
