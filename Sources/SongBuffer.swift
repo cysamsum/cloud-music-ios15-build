@@ -327,6 +327,8 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
             PlaybackDiagnostics.shared.record("progressive_download_progress", ["buffer_id": bufferID, "bytes": current, "pre_roll_bytes": preRollBytes])
         }
         if !preRollFired, current >= preRollBytes { firePreRoll() }
+        lock.lock(); let expected = response?.expectedContentLength; lock.unlock()
+        if let expected, current >= expected { Task { [weak self] in try? await Task.sleep(for: .milliseconds(300)); self?.succeed() } }
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         if let http = response as? HTTPURLResponse { lock.lock(); self.response = http; lock.unlock() }
