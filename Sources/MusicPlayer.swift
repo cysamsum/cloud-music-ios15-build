@@ -414,7 +414,7 @@ enum PlaybackClock {
             }
         case .wait:
             if handle.progress.bytes > installedBytesAtInstall { waitStalls = 0; performProgressiveSwap(request: request) }
-            else if waitStalls >= 3 { waitStalls = 0; next() }
+            else if waitStalls >= 3 { waitStalls = 0; Task { [weak self] in await self?.next() } }
             else { waitStalls += 1; Task { [weak self] in try? await Task.sleep(for: .seconds(2)); self?.progressiveBufferEnd(request: request) } }
         case .stop:
             error = "下载中断,已播放到缓冲末尾,请检查网络后重试"
