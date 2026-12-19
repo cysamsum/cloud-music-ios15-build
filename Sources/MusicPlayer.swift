@@ -410,7 +410,7 @@ enum PlaybackClock {
                 }
             }
         case .wait:
-            if handle.progress.bytes - installedBytesAtInstall >= 256 * 1024 { performProgressiveSwap(request: request) }
+            if handle.progress.bytes > installedBytesAtInstall { performProgressiveSwap(request: request) }
             else { Task { [weak self] in try? await Task.sleep(for: .seconds(2)); self?.progressiveBufferEnd(request: request) } }
         case .stop:
             error = "下载中断,已播放到缓冲末尾,请检查网络后重试"
@@ -525,6 +525,7 @@ enum PlaybackClock {
         PlaybackDiagnostics.shared.record("failure_handler",diagnosticSnapshot().merging(PlaybackDiagnostics.failure(failure)) { _,new in new })
         guard !OperationCancellation.contains(failure), recoveryTask == nil else { return }
         if current?.kind == "radio" { recoverRadio(reason:"item_failure"); return }
+        if progressive != nil, wantedPlayback { progressiveBufferEnd(request: token); return }
         guard wantedPlayback, localURL == nil, Credentials.loadConfiguration().automaticFailover, ServerRetry.allowed(failure), let track = current else {
             error = Self.failure(failure, stage: "播放失败"); wantedPlayback = false; player.pause(); playing = false; buffering = false; return
         }

@@ -213,7 +213,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         lock.lock(); defer { lock.unlock() }
         return (bytes, ProcessInfo.processInfo.systemUptime - lastProgress)
     }
-    init(url: URL, expectedDuration: Double, bitRateKbps: Int, directory: URL? = nil, idleTimeout: Double = 45, totalTimeout: Double = 600) {
+    init(url: URL, expectedDuration: Double, bitRateKbps: Int, directory: URL? = nil, idleTimeout: Double = 90, totalTimeout: Double = 900) {
         self.expectedDuration = expectedDuration
         self.idleTimeout = idleTimeout; self.totalTimeout = totalTimeout
         preRollBytes = ProgressivePolicy.preRollBytes(expectedDuration: expectedDuration, bitRateKbps: bitRateKbps)
