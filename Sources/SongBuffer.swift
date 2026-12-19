@@ -244,7 +244,6 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         self.skipValidation = skipValidation
         self.resumeBytes = resumeBytes
         self.resumeFile = resumeFile
-        self.loader = GrowingFileLoader(fileURL: fileURL, totalBytes: Int64(max(0, expectedDuration) * ProgressivePolicy.bytesPerSecond(bitRateKbps: bitRateKbps)))
         self.expectedDuration = expectedDuration
         self.idleTimeout = idleTimeout; self.totalTimeout = totalTimeout
         preRollBytes = ProgressivePolicy.preRollBytes(expectedDuration: expectedDuration, bitRateKbps: bitRateKbps)
@@ -252,6 +251,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         self.streamURL = url
         let root = directory ?? SongBuffer.shared.root
         fileURL = root.appendingPathComponent(UUID().uuidString + ".mp3")
+        self.loader = GrowingFileLoader(fileURL: fileURL, totalBytes: Int64(max(0, expectedDuration) * ProgressivePolicy.bytesPerSecond(bitRateKbps: bitRateKbps)))
         FileManager.default.createFile(atPath: fileURL.path, contents: nil)
         let fd = open(fileURL.path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
         file = FileHandle(fileDescriptor: fd)
