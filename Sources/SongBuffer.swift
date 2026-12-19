@@ -158,6 +158,28 @@ actor SongBuffer {
 // AVSub 式渐进缓冲:下载 Subsonic 流的同时把字节追加写进本地文件
 // (对应 CachingChannelWrapperFileBuffer 的 didReceiveData/cacheTrackData),
 // 播放不必等整首歌下完,达到预滚阈值即可开始,之后继续写满整个文件。
+final class GrowingFileLoader: NSObject, AVAssetResourceLoaderDelegate {
+    let fileURL: URL
+    let totalBytes: Int64
+    private var pending: [AVAssetResourceLoadingRequest] = []
+    private let lock = NSLock()
+    init(fileURL: URL, totalBytes: Int64) { self.fileURL = fileURL; self.totalBytes = totalBytes; super.init() }
+    func flush() { lock.lock(); let p = pending; pending = []; lock.unlock(); for r in p { serve(r) } }
+    private func serve(_ r: AVAssetResourceLoadingRequest) {
+        let off = r.dataRequest.offset
+        if let info = r.contentInformationRequest { info.byteRangeLength = max(0, totalBytes - off); info.isByteRangeAccessSupported = true }
+        guard off < totalBytes else { r.finishLoading(); return }
+        guard let fh = try? FileHandle(forReadingFrom: fileURL) else { r.finishLoading(); return }
+        defer { try? fh.close() }
+        _ = fh.seek(toFileOffset: UInt64(off))
+        let want = min(Int64(max(r.dataRequest.maximumLength, 1)), totalBytes - off)
+        let data = fh.readData(ofLength: Int(min(want, 262144)))
+        if data.isEmpty { lock.lock(); pending.append(r); lock.unlock(); return }
+        r.dataRequest.respond(with: data)
+        if off + Int64(data.count) >= totalBytes { r.finishLoading() }
+    }
+    func resourceLoader(_ loader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool { serve(request); return true }
+}
 enum ProgressivePolicy {
     static func bytesPerSecond(bitRateKbps: Int) -> Double { Double(max(bitRateKbps, 32)) * 125 }
     /// 预滚字节:约 20 秒音频,限制在 768 KB 到 4 MB 之间,慢网也能很快出声。
@@ -202,6 +224,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
     private let skipValidation: Bool
     private let resumeBytes: Int64
     private let resumeFile: URL?
+    let loader: GrowingFileLoader
     private var bytes: Int64 = 0
     private var lastProgress = ProcessInfo.processInfo.systemUptime
     private var startedAt = ProcessInfo.processInfo.systemUptime
@@ -221,6 +244,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         self.skipValidation = skipValidation
         self.resumeBytes = resumeBytes
         self.resumeFile = resumeFile
+        self.loader = GrowingFileLoader(fileURL: fileURL, totalBytes: Int64(max(0, expectedDuration) * ProgressivePolicy.bytesPerSecond(bitRateKbps: bitRateKbps)))
         self.expectedDuration = expectedDuration
         self.idleTimeout = idleTimeout; self.totalTimeout = totalTimeout
         preRollBytes = ProgressivePolicy.preRollBytes(expectedDuration: expectedDuration, bitRateKbps: bitRateKbps)

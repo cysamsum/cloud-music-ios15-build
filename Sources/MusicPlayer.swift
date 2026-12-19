@@ -394,7 +394,7 @@ enum PlaybackClock {
         let action = ProgressivePolicy.endAction(ready: handle.completedSong != nil, failed: handle.failure != nil, retries: progressiveRetries)
         PlaybackDiagnostics.shared.record("progressive_buffer_end",["action":"\(action)","request":request.uuidString,"elapsed":elapsed,"partial_seconds":installedPartialSeconds])
         switch action {
-        case .swap: performProgressiveSwap(request: request)
+        case .swap: break
         case .retry:
             progressiveRetries += 1
             buffering = true; error = "网络中断,正在重新下载本首…"
@@ -413,10 +413,7 @@ enum PlaybackClock {
                     if !OperationCancellation.contains(error) { self.report(error) }
                 }
             }
-        case .wait:
-            if handle.progress.bytes > installedBytesAtInstall { waitStalls = 0; performProgressiveSwap(request: request) }
-            else if waitStalls >= 3 { waitStalls = 0; Task { [weak self] in await self?.next() } }
-            else { waitStalls += 1; Task { [weak self] in try? await Task.sleep(for: .seconds(2)); self?.progressiveBufferEnd(request: request) } }
+        case .wait: break
         case .stop:
             error = "下载中断,已播放到缓冲末尾,请检查网络后重试"
             pause()
@@ -447,6 +444,7 @@ enum PlaybackClock {
         pendingPosition = track.kind != "radio" && position > 0 ? position : nil
         if track.kind == "radio" { radioURL = url; radioHealthySince = nil }
         let asset = AVURLAsset(url: url, options: url.isFileURL ? [AVURLAssetPreferPreciseDurationAndTimingKey: true] : nil)
+        if playingFromProgressive, let handle = progressive { asset.resourceLoader.setDelegate(handle.loader, queue: DispatchQueue(label: "app.cloudmusic.grow", qos: .userInitiated)) }
         let item = AVPlayerItem(asset: asset)
         effectsStatus = await PlaybackAudioEffects.attach(to: item, radio: track.kind == "radio") ? "等待音频输出" : "音效初始化失败，保留原声播放"
         try Task.checkCancellation()
