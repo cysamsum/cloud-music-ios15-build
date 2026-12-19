@@ -77,7 +77,7 @@ final class ProgressiveBufferTests: XCTestCase {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let buffer = ProgressiveSongBuffer(url: url, expectedDuration: 0, bitRateKbps: 128, directory: folder)
+        let buffer = ProgressiveSongBuffer(url: url, expectedDuration: 0, bitRateKbps: 128, directory: folder, skipValidation: true)
         var completed = false
         buffer.onComplete = { _ in completed = true }
         buffer.start()

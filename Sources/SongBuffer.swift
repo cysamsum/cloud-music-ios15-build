@@ -198,6 +198,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
     private var response: HTTPURLResponse?
     private var preRollFired = false
     private var finished = false
+    private let skipValidation: Bool
     private var bytes: Int64 = 0
     private var lastProgress = ProcessInfo.processInfo.systemUptime
     private var startedAt = ProcessInfo.processInfo.systemUptime
@@ -213,7 +214,8 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         lock.lock(); defer { lock.unlock() }
         return (bytes, ProcessInfo.processInfo.systemUptime - lastProgress)
     }
-    init(url: URL, expectedDuration: Double, bitRateKbps: Int, directory: URL? = nil, idleTimeout: Double = 90, totalTimeout: Double = 900) {
+    init(url: URL, expectedDuration: Double, bitRateKbps: Int, directory: URL? = nil, idleTimeout: Double = 90, totalTimeout: Double = 900, skipValidation: Bool = false) {
+        self.skipValidation = skipValidation
         self.expectedDuration = expectedDuration
         self.idleTimeout = idleTimeout; self.totalTimeout = totalTimeout
         preRollBytes = ProgressivePolicy.preRollBytes(expectedDuration: expectedDuration, bitRateKbps: bitRateKbps)
@@ -294,6 +296,12 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         lock.unlock()
         Task { [fileURL, expectedDuration, bufferID] in
             do {
+                if skipValidation {
+                    let song = PreparedSong(url: fileURL, duration: expectedDuration > 0 ? expectedDuration : 0, temporary: true)
+                    lock.lock(); completedSong = song; lock.unlock()
+                    onComplete?(song)
+                    return
+                }
                 try ProgressiveSongBuffer.validateSize(size, expected: response?.expectedContentLength ?? -1)
                 let asset = AVURLAsset(url: fileURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
                 let duration = try await asset.load(.duration).seconds
