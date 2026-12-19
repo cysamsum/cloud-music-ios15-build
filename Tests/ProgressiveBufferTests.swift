@@ -16,7 +16,7 @@ private final class ChunkedAudioFixture: @unchecked Sendable {
                 let header = "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: \(self.chunks.reduce(0) { $0 + $1.count })\r\nConnection: close\r\n\r\n"
                 var index = 0
                 func sendNext() {
-                    guard index < self.chunks.count else { return }
+                    guard index < self.chunks.count else { self.work.asyncAfter(deadline: .now() + 0.5) { connection.cancel() }; return }
                     let data = self.chunks[index]; index += 1
                     connection.send(content: index == 1 ? Data(header.utf8) + data : data, completion: .contentProcessed { _ in
                         self.work.asyncAfter(deadline: .now() + self.gap, execute: sendNext)
