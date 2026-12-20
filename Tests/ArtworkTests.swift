@@ -37,9 +37,11 @@ final class ArtworkTests:XCTestCase {
         let oldCover=UserDefaults.standard.object(forKey:"autoAlbumCover")
         UserDefaults.standard.set(true,forKey:"autoAlbumCover")
         let scene=try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow=scene.windows.first { $0.isKeyWindow }
         let window=UIWindow(windowScene:scene)
         defer {
             window.isHidden=true; window.rootViewController=nil
+            previousWindow?.makeKeyAndVisible()
             network.paused=paused; network.playbackKey=key
             if let oldCover { UserDefaults.standard.set(oldCover,forKey:"autoAlbumCover") } else { UserDefaults.standard.removeObject(forKey:"autoAlbumCover") }
             session.invalidateAndCancel(); try? FileManager.default.removeItem(at:root)
@@ -55,6 +57,8 @@ final class ArtworkTests:XCTestCase {
         window.rootViewController=UIHostingController(rootView:Artwork(track:rows[0],store:store,onlineFallback:true).frame(width:100,height:100))
         for _ in 0..<30 { if !CoverProtocol.requests.isEmpty { break }; try await Task.sleep(for:.milliseconds(100)) }
         XCTAssertFalse(CoverProtocol.requests.isEmpty,"Selecting playback must allow the current cover to load")
+        let selected=await store.load(rows[0],server:Credentials.load(),online:true,playback:true)
+        XCTAssertNotNil(selected,"Wait for the coalesced cover request to finish before leaving the view")
     }
     func testOnlyThePlayingCoverCanUseABufferedPlaybackWindow() async throws {
         let renderer = UIGraphicsImageRenderer(size:CGSize(width:4,height:4))

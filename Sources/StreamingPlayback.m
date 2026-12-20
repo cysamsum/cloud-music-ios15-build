@@ -21,7 +21,7 @@
     [_lock lock]; _available=bytes; _length=length>0?length:0; _complete=complete; _failed=failed; [_lock unlock];
 }
 - (SInt64)length { [_lock lock]; int64_t value=_length; [_lock unlock]; return value; }
-- (SInt64)position { return _position; }
+- (SInt64)position { [_lock lock]; int64_t value=_position; [_lock unlock]; return value; }
 - (int64_t)totalBytesRead { [_lock lock]; int64_t value=_totalBytesRead; [_lock unlock]; return value; }
 - (BOOL)supportsSeek { return self.length>0; }
 - (BOOL)hasBytesAvailable { [_lock lock]; BOOL value=_position<_available; [_lock unlock]; return value; }
@@ -41,13 +41,13 @@
 }
 - (void)unregisterForEvents { [_timer invalidate]; _timer=nil; }
 - (void)close { [self unregisterForEvents]; if (_fd>=0) { close(_fd); _fd=-1; } }
-- (void)seekToOffset:(SInt64)offset { _position=MAX(0,offset); _signalledEnd=NO; }
+- (void)seekToOffset:(SInt64)offset { [_lock lock]; _position=MAX(0,offset); [_lock unlock]; _signalledEnd=NO; }
 - (int)readIntoBuffer:(UInt8 *)buffer withSize:(int)size {
     [_lock lock]; int64_t count=MIN((int64_t)size,MAX(0,_available-_position)); [_lock unlock];
     if (count==0) return 0;
     if (_fd<0) _fd=open(_path.fileSystemRepresentation,O_RDONLY);
     ssize_t read=_fd>=0?pread(_fd,buffer,(size_t)count,_position):-1;
-    if (read>0) { _position+=read; [_lock lock]; _totalBytesRead+=read; [_lock unlock]; }
+    if (read>0) { [_lock lock]; _position+=read; _totalBytesRead+=read; [_lock unlock]; }
     else if (read<0) { [_lock lock]; _ioFailed=YES; [_lock unlock]; }
     return (int)read;
 }

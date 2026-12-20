@@ -319,7 +319,7 @@ enum PlaybackClock {
             let result = try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
             guard !Task.isCancelled, token == request, wantedPlayback else { await SongBuffer.shared.release(result.0); throw CancellationError() }
             preparationTask = nil; prepared = result.0; localURL = playingFromProgressive ? nil : result.0.url.isFileURL ? result.0.url : nil
-            PlaybackDiagnostics.shared.record("source_prepared",["request":request.uuidString,"local":result.0.url.isFileURL,"temporary":result.0.temporary,"duration":result.0.duration,"endpoint_id":PlaybackDiagnostics.identity(result.1.identity)])
+            PlaybackDiagnostics.shared.record("source_prepared",["request":request.uuidString,"local":!playingFromProgressive && result.0.url.isFileURL,"temporary":result.0.temporary,"duration":result.0.duration,"endpoint_id":PlaybackDiagnostics.identity(result.1.identity)])
             if track.kind != "radio", result.0.duration > 0 { duration = result.0.duration }
             elapsed = PlaybackClock.position(resumeAt, duration: duration)
             attemptedRoutes.insert(result.1.address)
@@ -478,7 +478,7 @@ enum PlaybackClock {
         guard token == request else { return }
         artworkNetworkPaused = false
         if let track = current, let server = progressiveServer { startArtwork(track: track, server: server, request: request) }
-        // Keep the same AVPlayerItem: completing a download is not a seek/restart.
+        // Keep the same StreamingKit source and decoder at download completion.
         if song.duration > 0 { duration = song.duration }
         if streaming != nil, let target = pendingPosition { seekStreaming(target) }
         if await AudioCache.shared.limit > 0, let track = current, let server = progressiveServer {
@@ -780,6 +780,7 @@ enum PlaybackClock {
             Task { do { try await play(tracks, at: selected, resumeAt: position) } catch { report(error) } }; return
         }
         wantedPlayback = true
+        if pendingPosition != nil { buffering = true }
         if current?.kind == "radio", radioURL != nil {
             radioRetryCount = 0
             recoverRadio(reason:"resume_requested")

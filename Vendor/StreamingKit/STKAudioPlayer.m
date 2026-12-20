@@ -1224,7 +1224,15 @@ static void AudioFileStreamPacketsProc(void* clientData, UInt32 numberBytes, UIn
     LOGINFO(([NSString stringWithFormat:@"Finished: %@, Next: %@, buffering.count=%d,upcoming.count=%d", entry ? [entry description] : @"nothing", [next description], (int)bufferingQueue.count, (int)upcomingQueue.count]));
     
     NSObject* queueItemId = entry.queueItemId;
-    double progress = [entry progressInFrames] / canonicalAudioStreamBasicDescription.mSampleRate;
+    // CloudMusic: match the public progress clock. progressInFrames adds a
+    // sample-rate value rather than converting seek seconds to frames, which
+    // over-reports unseeked EOF by one second and misreports EOF after seeking.
+    double progress = 0;
+    if (entry) {
+        setLock(&entry->spinLock);
+        progress = entry->seekTime + entry->framesPlayed / canonicalAudioStreamBasicDescription.mSampleRate;
+        lockUnlock(&entry->spinLock);
+    }
     double duration = [entry duration];
     
     BOOL isPlayingSameItemProbablySeek = currentlyPlayingEntry == next;

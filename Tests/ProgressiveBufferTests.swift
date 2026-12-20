@@ -96,6 +96,11 @@ final class ProgressiveBufferTests: XCTestCase {
         XCTAssertEqual(fixture.requests,1)
         XCTAssertEqual(player.index,0)
         XCTAssertTrue(player.error.isEmpty,player.error)
+        for _ in 0..<100 { if !player.playing && player.debugOutputPosition>23.8 { break }; try await Task.sleep(for:.milliseconds(100)) }
+        XCTAssertFalse(player.playing,"Seeking must still reach one natural end")
+        XCTAssertGreaterThan(player.debugOutputPosition,23.8)
+        XCTAssertLessThan(player.debugOutputPosition,24.5,"EOF after seeking must use the same clock as normal playback")
+        XCTAssertTrue(player.error.isEmpty,player.error)
     }
     @MainActor func testUnknownLengthMP3EndsOnceWithStreamingKitWithoutReopeningTheBeginning() async throws {
         let defaults=UserDefaults.standard
