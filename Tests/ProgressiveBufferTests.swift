@@ -125,6 +125,38 @@ final class ProgressiveBufferTests: XCTestCase {
         XCTAssertEqual(item.currentTime().seconds, paused, accuracy: 0.15)
         XCTAssertFalse(player.playing); XCTAssertFalse(player.buffering)
     }
+    @MainActor func testExhaustedFailedDownloadStopsSpinnerAndPreservesSongAndPosition() async throws {
+        let defaults = UserDefaults.standard
+        let keys = ["streamBitRate", "cacheMB", "autoAlbumCover"]
+        let previous = keys.map { defaults.object(forKey: $0) }
+        defaults.set(64, forKey: keys[0]); defaults.set(0, forKey: keys[1]); defaults.set(false, forKey: keys[2])
+        let player = MusicPlayer.shared; player.stop(); player.shuffle = false
+        player.debugProgressiveFactory = { url, duration, rate in
+            ProgressiveSongBuffer(url: url, expectedDuration: duration, bitRateKbps: rate, totalTimeout: 5)
+        }
+        defer {
+            player.stop(); player.debugProgressiveFactory = nil
+            for (key, value) in zip(keys, previous) {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+        let mp3 = try XCTUnwrap(Bundle(for: ProgressiveBufferTests.self).url(forResource: "silence-180s", withExtension: "mp3"))
+        let audio = try Data(contentsOf: mp3)
+        let fixture = try ChunkedAudioFixture(chunks: [Data(audio.prefix(96_044)), Data(audio.dropFirst(96_044))], gap: 30, chunked: false, mime: "audio/mpeg")
+        defer { fixture.stop() }
+        var track = Track(["id":"failed-current", "duration":180])
+        track.directURL = try await fixture.start().absoluteString
+        let next = Track(["id":"must-not-advance", "streamUrl":"http://127.0.0.1:1/unused"], kind: "radio")
+        try await player.play([track,next])
+        let item = try XCTUnwrap(player.debugCurrentItem)
+        for _ in 0..<140 { if !player.error.isEmpty { break }; try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertFalse(player.error.isEmpty, "Terminal download failure must become a visible error")
+        XCTAssertFalse(player.buffering); XCTAssertFalse(player.playing)
+        XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentItem === item)
+        XCTAssertGreaterThan(item.currentTime().seconds, 4)
+        XCTAssertLessThan(item.currentTime().seconds, 7)
+        XCTAssertEqual(fixture.requests, 1)
+    }
     func testUnknownContentLengthDoesNotCompleteOrValidateTheFirstChunk() async throws {
         let audio = try Data(contentsOf: IntegrationFixture.audio(seconds: 20))
         let fixture = try ChunkedAudioFixture(chunks: [Data(audio.prefix(240_000)), Data(audio.dropFirst(240_000))], gap: 0.6)

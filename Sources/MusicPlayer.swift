@@ -71,6 +71,7 @@ enum PlaybackClock {
     #if DEBUG
     var debugCurrentItem: AVPlayerItem? { player.currentItem }
     var debugPreparation: ((Track) async throws -> (PreparedSong,Server))?
+    var debugProgressiveFactory: ((URL, Double, Int) -> ProgressiveSongBuffer)?
     #endif
 
     private init() {
@@ -390,6 +391,7 @@ enum PlaybackClock {
                 Task { @MainActor in
                     guard let self, let handle, self.token == request, self.progressive === handle else { return }
                     PlaybackDiagnostics.shared.record("progressive_transport_failed",PlaybackDiagnostics.failure(failure))
+                    self.monitorStall()
                 }
             })
             do {
@@ -411,8 +413,12 @@ enum PlaybackClock {
         }
     }
     private func makeProgressive(_ track: Track, endpoint: Server) throws -> ProgressiveSongBuffer {
-        ProgressiveSongBuffer(url: try Library(server: endpoint).stream(track), expectedDuration: track.duration,
-            bitRateKbps: UserDefaults.standard.integer(forKey: "streamBitRate"))
+        let url = try Library(server: endpoint).stream(track)
+        let bitRate = UserDefaults.standard.integer(forKey: "streamBitRate")
+        #if DEBUG
+        if let factory = debugProgressiveFactory { return factory(url, track.duration, bitRate) }
+        #endif
+        return ProgressiveSongBuffer(url: url, expectedDuration: track.duration, bitRateKbps: bitRate)
     }
     private func progressiveCompleted(_ song: PreparedSong, request: UUID) async {
         guard token == request, playingFromProgressive else { return }
@@ -542,12 +548,13 @@ enum PlaybackClock {
                 let ahead = self.progressiveBufferedAhead(item)
                 let complete = handle.completedSong != nil
                 let remaining = (handle.completedSong?.duration ?? self.duration) - item.currentTime().seconds
+                let failed = handle.failure != nil
                 if item.status == .readyToPlay,
-                   ProgressivePolicy.canResume(bufferedAhead: ahead, remaining: remaining, complete: complete) {
+                   ProgressivePolicy.canResume(bufferedAhead: ahead, remaining: remaining, complete: complete) || (failed && ahead > 0.15) {
                     PlaybackDiagnostics.shared.record("progressive_resume_buffer_ready", self.diagnosticSnapshot().merging(["buffered_ahead":ahead]) { _,new in new })
                     self.player.playImmediately(atRate: 1)
                     self.updateNowPlaying()
-                } else if handle.failure != nil, ahead < 0.1 {
+                } else if failed {
                     self.progressiveBufferEnd(request: request)
                     return
                 }
