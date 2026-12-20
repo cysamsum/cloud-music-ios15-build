@@ -133,9 +133,10 @@ final class GrowingAudioServer: @unchecked Sendable {
             PlaybackDiagnostics.shared.record("local_stream_request", ["range":reader.hasRange,"offset":reader.offset,"requested_end":reader.upper ?? -1,"available_bytes":self.available,"known_length":self.length ?? -1])
         }
     }
-    private func reject(_ reader: Reader, status: String) {
+    private func reject(_ reader: Reader, status: String, contentRange: String? = nil) {
         reader.sending = true
-        reader.connection.send(content: Data("HTTP/1.1 \(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { [weak self, weak reader] _ in
+        let range = contentRange.map { "Content-Range: \($0)\r\n" } ?? ""
+        reader.connection.send(content: Data("HTTP/1.1 \(status)\r\n\(range)Content-Length: 0\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { [weak self, weak reader] _ in
             if let reader { self?.close(reader) }
         })
     }
@@ -153,15 +154,26 @@ final class GrowingAudioServer: @unchecked Sendable {
             // Suffixes require a real length. Do not seek a transcode upstream.
             if reader.suffix != nil, length == nil, !ended, failure == nil { return }
             let total = length ?? (ended ? available : nil)
+            // AVFoundation probes small byte ranges before opening a stream.
+            // RFC 9110 permits an unknown complete length ("*") for a bounded
+            // range. Supply the exact requested bytes, never a fabricated total.
+            if total == nil, reader.hasRange, let upper = reader.upper {
+                guard upper <= available else {
+                    if failure != nil { close(reader) }
+                    return
+                }
+            }
             if let suffix = reader.suffix, let total { reader.offset = max(0, total - suffix) }
             if let total, reader.hasRange, reader.offset >= total {
-                reject(reader, status: "416 Range Not Satisfiable"); return
+                reject(reader, status: "416 Range Not Satisfiable", contentRange: "bytes */\(total)"); return
             }
             var header = "HTTP/1.1 "
             if reader.hasRange, let total {
                 let end = min(reader.upper ?? total, total)
                 reader.upper = end
                 header += "206 Partial Content\r\nContent-Range: bytes \(reader.offset)-\(end-1)/\(total)\r\nContent-Length: \(end-reader.offset)\r\n"
+            } else if reader.hasRange, let end = reader.upper {
+                header += "206 Partial Content\r\nContent-Range: bytes \(reader.offset)-\(end-1)/*\r\nContent-Length: \(end-reader.offset)\r\n"
             } else {
                 // Unknown-length streams use a regular chunked 200 response.
                 // Range cannot be answered honestly until total length is known.
@@ -170,7 +182,8 @@ final class GrowingAudioServer: @unchecked Sendable {
                 if let total { header += "Content-Length: \(total)\r\n" }
                 else if !reader.head { reader.chunked = true; header += "Transfer-Encoding: chunked\r\n" }
             }
-            header += "Content-Type: \(mime)\r\nAccept-Ranges: \(total == nil ? "none" : "bytes")\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+            let supportsRange = total != nil || (reader.hasRange && reader.upper != nil)
+            header += "Content-Type: \(mime)\r\nAccept-Ranges: \(supportsRange ? "bytes" : "none")\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
             reader.sentHeader = true
             send(Data(header.utf8), to: reader, final: reader.head); return
         }

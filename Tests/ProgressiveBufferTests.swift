@@ -82,6 +82,12 @@ final class ProgressiveBufferTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertNil(buffer.completedSong); XCTAssertNil(buffer.failure); XCTAssertFalse(buffer.isFinished)
         XCTAssertEqual(buffer.progress.bytes, 240_000)
+        var probe = URLRequest(url: try await buffer.playbackURL())
+        probe.setValue("bytes=0-1", forHTTPHeaderField: "Range")
+        let (probeBytes, probeResponse) = try await URLSession.shared.data(for: probe)
+        XCTAssertEqual(probeBytes, Data(audio.prefix(2)))
+        XCTAssertEqual((probeResponse as? HTTPURLResponse)?.statusCode, 206)
+        XCTAssertEqual((probeResponse as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Range"), "bytes 0-1/*")
         for _ in 0..<100 { if buffer.isFinished { break }; try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertNil(buffer.failure); XCTAssertNotNil(buffer.completedSong)
         XCTAssertEqual(buffer.progress.bytes, Int64(audio.count))
