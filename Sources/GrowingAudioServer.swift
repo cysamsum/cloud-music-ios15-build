@@ -130,6 +130,7 @@ final class GrowingAudioServer: @unchecked Sendable {
                 }
             }
             reader.parsed = true; reader.header = Data(); self.pump(reader)
+            PlaybackDiagnostics.shared.record("local_stream_request", ["range":reader.hasRange,"offset":reader.offset,"requested_end":reader.upper ?? -1,"available_bytes":self.available,"known_length":self.length ?? -1])
         }
     }
     private func reject(_ reader: Reader, status: String) {

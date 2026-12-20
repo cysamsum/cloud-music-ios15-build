@@ -13,7 +13,9 @@ private final class ChunkedAudioFixture: @unchecked Sendable {
     let gap: Double
     let chunked: Bool
     let responseDelay: Double
-    init(chunks: [Data], gap: Double, chunked: Bool = true, responseDelay: Double = 0) throws {
+    let mime: String
+    init(chunks: [Data], gap: Double, chunked: Bool = true, responseDelay: Double = 0, mime: String = "audio/wav") throws {
+        self.mime = mime
         self.chunks = chunks; self.gap = gap; self.chunked = chunked; self.responseDelay = responseDelay
         listener = try NWListener(using: .tcp, on: .any)
     }
@@ -24,7 +26,7 @@ private final class ChunkedAudioFixture: @unchecked Sendable {
             connection.start(queue: self.work)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { _,_,_,_ in
                 let framing = self.chunked ? "Transfer-Encoding: chunked" : "Content-Length: \(self.chunks.reduce(0) { $0 + $1.count })"
-                let header = "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\n\(framing)\r\nConnection: close\r\n\r\n"
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: \(self.mime)\r\n\(framing)\r\nConnection: close\r\n\r\n"
                 var index = 0
                 func sendNext() {
                     if index == self.chunks.count {
@@ -137,8 +139,9 @@ final class ProgressiveBufferTests: XCTestCase {
             if let oldRate { defaults.set(oldRate,forKey: "streamBitRate") } else { defaults.removeObject(forKey: "streamBitRate") }
             if let oldCache { defaults.set(oldCache,forKey: "cacheMB") } else { defaults.removeObject(forKey: "cacheMB") }
         }
-        let audio = try Data(contentsOf: IntegrationFixture.audio(seconds: 24))
-        let fixture = try ChunkedAudioFixture(chunks: [Data(audio.prefix(96_044)), Data(audio.dropFirst(96_044))], gap: 6)
+        let mp3 = try XCTUnwrap(Bundle(for: ProgressiveBufferTests.self).url(forResource: "silence-24s", withExtension: "mp3"))
+        let audio = try Data(contentsOf: mp3)
+        let fixture = try ChunkedAudioFixture(chunks: [Data(audio.prefix(96_044)), Data(audio.dropFirst(96_044))], gap: 9, mime: "audio/mpeg")
         defer { fixture.stop() }
         var track = Track(["id":"slow-current","duration":24])
         let source = try await fixture.start(); track.directURL = source.absoluteString
@@ -149,10 +152,10 @@ final class ProgressiveBufferTests: XCTestCase {
         let item = try XCTUnwrap(player.debugCurrentItem)
         try await Task.sleep(for: .seconds(4))
         XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentItem === item)
-        XCTAssertEqual(fixture.requests, 1); XCTAssertTrue(player.error.isEmpty)
-        for _ in 0..<150 { if item.currentTime().seconds >= 8 { break }; try await Task.sleep(for: .milliseconds(100)) }
-        XCTAssertGreaterThanOrEqual(item.currentTime().seconds, 8)
+        XCTAssertEqual(fixture.requests, 1); XCTAssertTrue(player.error.isEmpty, player.error)
+        for _ in 0..<200 { if item.currentTime().seconds >= 8 { break }; try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertGreaterThanOrEqual(item.currentTime().seconds, 8, "status=\(item.status.rawValue) failure=\(String(describing: item.error))")
         XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentItem === item)
-        XCTAssertTrue(player.error.isEmpty)
+        XCTAssertTrue(player.error.isEmpty, player.error)
     }
 }

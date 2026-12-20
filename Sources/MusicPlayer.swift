@@ -621,6 +621,7 @@ enum PlaybackClock {
         let old = prepared, next = prefetched?.song; prepared = nil; prefetched = nil; preparationTask = nil
         Task { await SongBuffer.shared.release(old); await SongBuffer.shared.release(next) }
         localURL = nil; queue = []; elapsed = 0; duration = 0; artwork = nil; MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        error = ""
     }
     func toggle() { playing ? pause() : resume() }
     func seek(_ seconds: Double) {
