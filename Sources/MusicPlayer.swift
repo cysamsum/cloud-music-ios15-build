@@ -20,8 +20,13 @@ enum PlaybackClock {
     @Published var playing = false
     @Published var buffering = false
     private var artworkNetworkPaused = false {
-        didSet { ArtworkNetworkState.shared.paused = artworkNetworkPaused }
+        didSet {
+            ArtworkNetworkState.shared.paused = artworkNetworkPaused
+            if !artworkNetworkPaused { artworkWindowOpen = false; ArtworkNetworkState.shared.playbackKey = nil }
+        }
     }
+    private var artworkWindowOpen = false
+    private var artworkRequest = UUID()
     @Published var duration: Double = 0
     @Published var effectsStatus = "播放后显示音效状态"
     @Published var cacheStatus = "歌曲播放时自动保存到已启用的离线缓存"
@@ -83,6 +88,7 @@ enum PlaybackClock {
                 self.playing = self.wantedPlayback && (self.buffering || status == .playing)
                 PlaybackDiagnostics.shared.record("player_time_control",self.diagnosticSnapshot())
                 self.monitorStall(); self.updateNowPlaying()
+                self.updateArtworkWindow()
             }
         }
         notifications.append(NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main) { [weak self] note in
@@ -178,6 +184,7 @@ enum PlaybackClock {
     }
     private func readProgress(publish: Bool) {
         guard let item = player.currentItem else { return }
+        updateArtworkWindow()
         if current?.kind == "radio", player.timeControlStatus == .playing, !interruptedPlayback {
             if radioHealthySince == nil { radioHealthySince = Date() }
             if Date().timeIntervalSince(radioHealthySince!) >= 60 { radioRetryCount = 0 }
@@ -231,6 +238,7 @@ enum PlaybackClock {
         PlaybackDiagnostics.shared.record("play_request",["request":request.uuidString,"title":track.title,"artist":track.artist,"track_key":PlaybackDiagnostics.identity(track.key),"previous_track":current.map { PlaybackDiagnostics.identity($0.key) } ?? "none","kind":track.kind,"selected":selected,"queue_count":tracks.count,"resume_at":resumeAt,"cache_mb":UserDefaults.standard.integer(forKey:"cacheMB")])
         preparationTask?.cancel(); preparationTask = nil; prefetchTask?.cancel(); prefetchTask = nil
         recoveryTask?.cancel(); recoveryTask = nil; stallTask?.cancel(); artworkTask?.cancel()
+        artworkTask = nil; artworkWindowOpen = false; ArtworkNetworkState.shared.playbackKey = nil
         seekGeneration = UUID(); pendingPosition = nil; restoreInFlight = false; lastTimelinePosition = nil
         progressive?.cancel(); progressive = nil; playingFromProgressive = false; progressiveServer = nil
         player.pause(); clearObserver(); itemObserver = nil; player.replaceCurrentItem(with: nil)
@@ -496,10 +504,30 @@ enum PlaybackClock {
     }
     private func startArtwork(track: Track, server: Server, request: UUID) {
         guard artworkTask == nil else { return }
+        let identity = UUID(); artworkRequest = identity
         artworkTask = Task {
-            let result = await ArtworkStore.shared.load(track, server: server, online: UserDefaults.standard.object(forKey: "autoAlbumCover") as? Bool ?? true)
+            defer { if artworkRequest == identity { artworkTask = nil } }
+            let result = await ArtworkStore.shared.load(track, server: server, online: UserDefaults.standard.object(forKey: "autoAlbumCover") as? Bool ?? true, playback: true)
             guard !Task.isCancelled, token == request else { return }
             artwork = result?.image; updateNowPlaying()
+        }
+    }
+    private func updateArtworkWindow() {
+        guard playingFromProgressive, artworkNetworkPaused, let handle = progressive,
+              let item = player.currentItem, let track = current else { return }
+        let ahead = progressiveBufferedAhead(item)
+        let allowed = wantedPlayback && !interruptedPlayback && player.timeControlStatus == .playing &&
+            handle.usefulIdle < 3 && (ahead >= 12 || (artworkWindowOpen && ahead > 6))
+        guard allowed != artworkWindowOpen else { return }
+        artworkWindowOpen = allowed
+        let request = token, server = progressiveServer ?? Credentials.load()
+        if !allowed { artworkTask?.cancel() }
+        Task {
+            await ArtworkStore.shared.allowPlaybackCover(owner: request, key: allowed ? track.key : nil)
+            guard token == request, artworkWindowOpen == allowed, artworkNetworkPaused else { return }
+            ArtworkNetworkState.shared.playbackKey = allowed ? track.key : nil
+            PlaybackDiagnostics.shared.record("playback_cover_window", ["allowed":allowed,"buffered_ahead":ahead,"track_id":PlaybackDiagnostics.identity(track.key)])
+            if allowed { startArtwork(track: track, server: server, request: request) }
         }
     }
     private func monitorStall() {

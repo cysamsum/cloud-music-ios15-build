@@ -79,6 +79,10 @@ struct AlbumArtwork { let image: UIImage; let source: String }
 @MainActor final class ArtworkNetworkState: ObservableObject {
     static let shared = ArtworkNetworkState()
     @Published var paused = false
+    @Published var playbackKey: String?
+}
+private enum ArtworkRequestScope {
+    @TaskLocal static var playbackKey: String?
 }
 private final class ArtworkBox: NSObject { let result:AlbumArtwork; init(_ result:AlbumArtwork) { self.result = result } }
 private actor ArtworkSlots {
@@ -91,17 +95,28 @@ actor ArtworkStore {
     static let shared=ArtworkStore()
     private let slots=ArtworkSlots()
     private var pending:[String:Task<AlbumArtwork?,Never>]=[:]
+    private var pendingIdentity:[String:UUID]=[:]
     private let memory=NSCache<NSString,ArtworkBox>()
     private let root:URL
     private let session:URLSession
     private var nextBrainzRequest = Date.distantPast
     private var audioOwner: UUID?
+    private var permittedPlaybackKey: String?
     func suspendForAudio(owner: UUID) {
         audioOwner = owner
+        permittedPlaybackKey = nil
         for task in pending.values { task.cancel() }
     }
     func resumeAfterAudio(owner: UUID) {
-        if audioOwner == owner { audioOwner = nil }
+        if audioOwner == owner { audioOwner = nil; permittedPlaybackKey = nil }
+    }
+    func allowPlaybackCover(owner: UUID, key: String?) {
+        guard audioOwner == owner else { return }
+        permittedPlaybackKey = key
+        if key == nil { for task in pending.values { task.cancel() } }
+    }
+    private func mayUseNetwork(playbackKey: String?) -> Bool {
+        audioOwner == nil || (playbackKey != nil && playbackKey == permittedPlaybackKey)
     }
     init(directory:URL? = nil, session:URLSession? = nil) {
         root=directory ?? FileManager.default.urls(for: .cachesDirectory,in: .userDomainMask)[0].appendingPathComponent("AlbumCovers",isDirectory:true)
@@ -114,7 +129,7 @@ actor ArtworkStore {
         let text=["3",online ? "online":"server",server.identity,track.key,track.title,track.artist,track.album,track.cover].joined(separator:"|")
         return SHA256.hash(data:Data(text.utf8)).map { String(format:"%02x",$0) }.joined()
     }
-    func load(_ track:Track,server:Server,online:Bool,force:Bool=false,allowNetwork:Bool=true) async -> AlbumArtwork? {
+    func load(_ track:Track,server:Server,online:Bool,force:Bool=false,allowNetwork:Bool=true,playback:Bool=false) async -> AlbumArtwork? {
         #if DEBUG
         if IntegrationFixture.enabled { return nil }
         #endif
@@ -128,23 +143,32 @@ actor ArtworkStore {
             try? FileManager.default.setAttributes([.modificationDate:Date()],ofItemAtPath:file.path)
             return result
         }
-        guard allowNetwork, audioOwner == nil, !Task.isCancelled else { return nil }
+        let playbackKey = playback ? track.key : nil
+        guard allowNetwork, mayUseNetwork(playbackKey: playbackKey), !Task.isCancelled else { return nil }
         let requestKey=key+(online ? ".online" : ".server")
-        if let task=pending[requestKey] { return await task.value }
+        if let task=pending[requestKey], !task.isCancelled { return await task.value }
         if !force, let date=(try? miss.resourceValues(forKeys:[.contentModificationDateKey]))?.contentModificationDate, Date().timeIntervalSince(date)<3600 {
-            return online ? await load(track,server:server,online:false) : nil
+            return online ? await load(track,server:server,online:false,playback:playback) : nil
         }
-        let task=Task { await slots.enter(); let result=await fetch(track,server:server,online:online,force:force); await slots.leave(); return result }
-        pending[requestKey]=task
-        let result=await task.value; pending[requestKey]=nil
-        guard !task.isCancelled, !Task.isCancelled, audioOwner == nil else { return nil }
+        let task=Task {
+            await slots.enter()
+            let result = await ArtworkRequestScope.$playbackKey.withValue(playbackKey) {
+                await fetch(track,server:server,online:online,force:force)
+            }
+            await slots.leave(); return result
+        }
+        let identity = UUID()
+        pending[requestKey]=task; pendingIdentity[requestKey]=identity
+        let result=await task.value
+        if pendingIdentity[requestKey] == identity { pending[requestKey]=nil; pendingIdentity[requestKey]=nil }
+        guard !task.isCancelled, !Task.isCancelled, mayUseNetwork(playbackKey: playbackKey) else { return nil }
         if let result, let data=result.image.jpegData(compressionQuality:0.88) {
             try? data.write(to:file,options:.atomic); try? FileManager.default.removeItem(at:miss)
             try? result.source.write(to:meta,atomically:true,encoding:.utf8)
             memory.setObject(ArtworkBox(result),forKey:key as NSString,cost:512*512*4)
         } else { try? Data().write(to:miss) }
         trim()
-        if result == nil && online { return await load(track,server:server,online:false) }
+        if result == nil && online { return await load(track,server:server,online:false,playback:playback) }
         return result
     }
     private static func decode(_ data:Data) -> UIImage? {
@@ -155,7 +179,7 @@ actor ArtworkStore {
     }
     private func publicData(_ url:URL,limit:Int) async throws -> Data {
         try Task.checkCancellation()
-        guard audioOwner == nil else { throw CancellationError() }
+        guard mayUseNetwork(playbackKey: ArtworkRequestScope.playbackKey) else { throw CancellationError() }
         guard url.scheme=="https",url.user==nil,url.password==nil else { throw MusicError("封面接口地址无效") }
         var request=URLRequest(url:url)
         if url.host?.hasSuffix("163.com") == true { request.setValue("https://music.163.com",forHTTPHeaderField:"Referer") }
@@ -174,7 +198,7 @@ actor ArtworkStore {
         return AlbumMatch.best(AlbumMatch.candidates(try await json(c.url!),byAlbum:byAlbum),track:track,byAlbum:byAlbum)
     }
     private func fetch(_ track:Track,server:Server,online:Bool,force:Bool) async -> AlbumArtwork? {
-        guard !Task.isCancelled, audioOwner == nil else { return nil }
+        guard !Task.isCancelled, mayUseNetwork(playbackKey: ArtworkRequestScope.playbackKey) else { return nil }
         let library = server == Credentials.load() ? Library() : Library(server:server)
         if !online && !track.cover.isEmpty,
            let data=try? await library.coverData(track),let image=Self.decode(data) { return AlbumArtwork(image:image,source:"曲库服务器") }

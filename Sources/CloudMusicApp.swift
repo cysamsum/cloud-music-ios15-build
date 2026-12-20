@@ -65,7 +65,7 @@ struct RootView: View {
                     HStack(spacing:12) {
                         Button { showPlayer=true } label: {
                             HStack(spacing:12) {
-                                Artwork(track:t).frame(width:44,height:44).clipShape(RoundedRectangle(cornerRadius:10))
+                                Artwork(track:t,onlineFallback:true).frame(width:44,height:44).clipShape(RoundedRectangle(cornerRadius:10))
                                 VStack(alignment:.leading,spacing:3) { Text(t.title).font(.subheadline.bold()).lineLimit(1); Text(player.buffering ? "正在缓冲…":t.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1) }.frame(maxWidth:.infinity,alignment:.leading)
                             }
                         }.buttonStyle(.plain).accessibilityIdentifier("player.open")
@@ -228,6 +228,7 @@ struct Artwork: View {
     @AppStorage("autoAlbumCover") private var autoCover=true
     @State private var result:AlbumArtwork?
     @State private var displayedKey = ""
+    @State private var appliedRevision = 0
     @ObservedObject private var network = ArtworkNetworkState.shared
     var body: some View {
         Group {
@@ -235,10 +236,13 @@ struct Artwork: View {
             else { placeholder }
         }.clipped().overlay(alignment:.bottom) {
             if showSource, let result { Text(result.source).font(.caption2).padding(6).background(.ultraThinMaterial,in:Capsule()).padding(8) }
-        }.task(id:ArtworkStore.key(track,server:Credentials.load())+"|\(onlineFallback)|\(autoCover)|\(revision)|\(network.paused)") {
+        }.task(id:ArtworkStore.key(track,server:Credentials.load())+"|\(onlineFallback)|\(autoCover)|\(revision)|\(network.paused)|\(network.playbackKey ?? "")") {
             let key = ArtworkStore.key(track,server:Credentials.load())
             if displayedKey != key { result = nil; displayedKey = key }
-            let loaded=await ArtworkStore.shared.load(track,server:Credentials.load(),online:onlineFallback && autoCover,force:revision>0,allowNetwork:!network.paused)
+            let force = revision > appliedRevision
+            appliedRevision = revision
+            let allowed = !network.paused || (onlineFallback && network.playbackKey == track.key)
+            let loaded=await ArtworkStore.shared.load(track,server:Credentials.load(),online:onlineFallback && autoCover,force:force,allowNetwork:allowed,playback:onlineFallback)
             if !Task.isCancelled, let loaded { result=loaded }
         }
     }

@@ -157,6 +157,33 @@ final class ProgressiveBufferTests: XCTestCase {
         XCTAssertLessThan(item.currentTime().seconds, 7)
         XCTAssertEqual(fixture.requests, 1)
     }
+    @MainActor func testPlaybackCoverWindowOpensBeforeDownloadCompletionAndClosesOnPause() async throws {
+        let defaults = UserDefaults.standard
+        let keys = ["streamBitRate", "cacheMB", "autoAlbumCover"]
+        let previous = keys.map { defaults.object(forKey: $0) }
+        defaults.set(64, forKey: keys[0]); defaults.set(0, forKey: keys[1]); defaults.set(false, forKey: keys[2])
+        let player = MusicPlayer.shared; player.stop(); player.shuffle = false
+        defer {
+            player.stop()
+            for (key, value) in zip(keys, previous) {
+                if let value { defaults.set(value, forKey:key) } else { defaults.removeObject(forKey:key) }
+            }
+        }
+        let mp3 = try XCTUnwrap(Bundle(for:ProgressiveBufferTests.self).url(forResource:"silence-180s",withExtension:"mp3"))
+        let audio = try Data(contentsOf:mp3)
+        let fixture = try ChunkedAudioFixture(chunks:[Data(audio.prefix(384_000)),Data(audio.dropFirst(384_000))],gap:10,chunked:false,mime:"audio/mpeg")
+        defer { fixture.stop() }
+        var track = Track(["id":"buffered-cover","duration":180])
+        track.directURL = try await fixture.start().absoluteString
+        try await player.play([track])
+        for _ in 0..<40 { if ArtworkNetworkState.shared.playbackKey == track.key { break }; try await Task.sleep(for:.milliseconds(100)) }
+        XCTAssertEqual(ArtworkNetworkState.shared.playbackKey,track.key)
+        XCTAssertTrue(ArtworkNetworkState.shared.paused,"List requests must remain suspended")
+        XCTAssertEqual(player.diagnosticSnapshot()["progressive_complete"] as? Bool,false)
+        player.pause()
+        for _ in 0..<10 { if ArtworkNetworkState.shared.playbackKey == nil { break }; try await Task.sleep(for:.milliseconds(50)) }
+        XCTAssertNil(ArtworkNetworkState.shared.playbackKey)
+    }
     func testUnknownContentLengthDoesNotCompleteOrValidateTheFirstChunk() async throws {
         let audio = try Data(contentsOf: IntegrationFixture.audio(seconds: 20))
         let fixture = try ChunkedAudioFixture(chunks: [Data(audio.prefix(240_000)), Data(audio.dropFirst(240_000))], gap: 0.6)

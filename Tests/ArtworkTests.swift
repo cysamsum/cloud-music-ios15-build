@@ -22,6 +22,41 @@ private final class CoverProtocol:URLProtocol {
 }
 
 final class ArtworkTests:XCTestCase {
+    func testOnlyThePlayingCoverCanUseABufferedPlaybackWindow() async throws {
+        let renderer = UIGraphicsImageRenderer(size:CGSize(width:4,height:4))
+        CoverProtocol.image = try XCTUnwrap(renderer.image { context in UIColor.blue.setFill(); context.fill(CGRect(x:0,y:0,width:4,height:4)) }.jpegData(compressionQuality:0.8))
+        CoverProtocol.requests = []
+        let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [CoverProtocol.self]
+        let session = URLSession(configuration:config)
+        defer { session.invalidateAndCancel() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let store = ArtworkStore(directory:root,session:session)
+        let server = Server(address:"https://private.invalid",username:"private")
+        let current = Track(["id":"current","title":"吻别","artist":"张学友"])
+        let another = Track(["id":"another","title":"吻别","artist":"张学友"])
+        let owner = UUID(), replacement = UUID()
+        await store.suspendForAudio(owner:owner)
+        await store.allowPlaybackCover(owner:owner,key:current.key)
+        let list = await store.load(current,server:server,online:true)
+        let otherPlayback = await store.load(another,server:server,online:true,playback:true)
+        XCTAssertNil(list); XCTAssertNil(otherPlayback); XCTAssertTrue(CoverProtocol.requests.isEmpty)
+        let cover = await store.load(current,server:server,online:true,playback:true)
+        XCTAssertNotNil(cover, "The current cover must load before the full audio download finishes")
+        let count = CoverProtocol.requests.count
+        XCTAssertGreaterThan(count,0)
+        await store.allowPlaybackCover(owner:owner,key:nil)
+        let cached = await store.load(current,server:server,online:true,allowNetwork:false)
+        XCTAssertNotNil(cached); XCTAssertEqual(CoverProtocol.requests.count,count)
+        await store.suspendForAudio(owner:replacement)
+        await store.allowPlaybackCover(owner:owner,key:another.key)
+        await store.resumeAfterAudio(owner:owner)
+        let stale = await store.load(another,server:server,online:true,playback:true)
+        XCTAssertNil(stale); XCTAssertEqual(CoverProtocol.requests.count,count)
+        await store.allowPlaybackCover(owner:replacement,key:another.key)
+        let next = await store.load(another,server:server,online:true,playback:true)
+        XCTAssertNotNil(next); XCTAssertGreaterThan(CoverProtocol.requests.count,count)
+    }
     func testOnlineMatchingIsNotShortCircuitedByExistingServerCoverAndPersistsSource() async throws {
         let renderer = UIGraphicsImageRenderer(size:CGSize(width:4,height:4))
         CoverProtocol.image = try XCTUnwrap(renderer.image { context in UIColor.red.setFill(); context.fill(CGRect(x:0,y:0,width:4,height:4)) }.jpegData(compressionQuality:0.8))
