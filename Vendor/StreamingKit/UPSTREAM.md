@@ -8,4 +8,5 @@ required acknowledgement is displayed in the settings screen.
 Local changes: STKAudioPlayer exposes the existing PCM buffer frame count as a
 read-only bufferedSeconds property. CloudMusic implements its growing-file
 STKDataSource and player delegate adapter in Sources/StreamingPlayback.{h,m}.
-The upstream network and codec implementations otherwise remain unchanged.
+The IPv6 include uses the public netinet/in.h header for current SDKs. The
+upstream network and codec implementations otherwise remain unchanged.

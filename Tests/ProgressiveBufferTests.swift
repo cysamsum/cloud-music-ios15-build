@@ -132,7 +132,7 @@ final class ProgressiveBufferTests: XCTestCase {
         XCTAssertTrue(player.debugCurrentOutput === output)
         XCTAssertTrue(player.error.isEmpty,player.error)
         XCTAssertGreaterThan(CMGetAudioEffectsFrames(),UInt64(22*44_100))
-        XCTAssertLessThan(CMGetAudioEffectsFrames(),UInt64(25*44_100),"Must output the song only once")
+        XCTAssertEqual(player.diagnosticSnapshot()["reader_total_bytes"] as? Int64,Int64(audio.count),"Each compressed byte must be consumed only once, without replaying the beginning")
     }
     func testPreRollAndPreloadNeverCompeteWithCurrentTransfer() {
         XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 320), 480_000)

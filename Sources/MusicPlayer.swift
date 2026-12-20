@@ -877,6 +877,7 @@ enum PlaybackClock {
         fields["playback_engine"] = streaming == nil ? "AVPlayer" : "StreamingKit"
         fields["streamingkit_state"] = streaming?.state ?? -1
         fields["reader_offset"] = progressive?.streamingSource.position ?? 0
+        fields["reader_total_bytes"] = progressive?.streamingSource.totalBytesRead ?? 0
         fields["download_idle_seconds"] = progressive?.progress.idle ?? 0
         fields["download_useful_idle_seconds"] = progressive?.usefulIdle ?? 0
         fields["waiting_reason"] = player.reasonForWaitingToPlay?.rawValue ?? ""

@@ -8,7 +8,7 @@
     NSLock *_lock;
     NSString *_path;
     int _fd;
-    int64_t _available, _length, _position;
+    int64_t _available, _length, _position, _totalBytesRead;
     BOOL _complete, _failed, _ioFailed, _signalledEnd;
     NSTimer *_timer;
 }
@@ -22,6 +22,7 @@
 }
 - (SInt64)length { [_lock lock]; int64_t value=_length; [_lock unlock]; return value; }
 - (SInt64)position { return _position; }
+- (int64_t)totalBytesRead { [_lock lock]; int64_t value=_totalBytesRead; [_lock unlock]; return value; }
 - (BOOL)supportsSeek { return self.length>0; }
 - (BOOL)hasBytesAvailable { [_lock lock]; BOOL value=_position<_available; [_lock unlock]; return value; }
 - (AudioFileTypeID)audioFileTypeHint {
@@ -46,7 +47,7 @@
     if (count==0) return 0;
     if (_fd<0) _fd=open(_path.fileSystemRepresentation,O_RDONLY);
     ssize_t read=_fd>=0?pread(_fd,buffer,(size_t)count,_position):-1;
-    if (read>0) _position+=read;
+    if (read>0) { _position+=read; [_lock lock]; _totalBytesRead+=read; [_lock unlock]; }
     else if (read<0) { [_lock lock]; _ioFailed=YES; [_lock unlock]; }
     return (int)read;
 }

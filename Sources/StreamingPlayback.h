@@ -4,6 +4,7 @@
 NS_ASSUME_NONNULL_BEGIN
 // A single growing-file cursor. Empty means wait; only validated completion is EOF.
 @interface CMGrowingAudioSource : STKDataSource
+@property(nonatomic,readonly) int64_t totalBytesRead;
 - (instancetype)initWithFileURL:(NSURL *)url duration:(double)duration;
 - (void)updateAvailable:(int64_t)bytes length:(int64_t)length complete:(BOOL)complete failed:(BOOL)failed;
 @end
