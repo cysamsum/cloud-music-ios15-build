@@ -55,9 +55,16 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
     private var result: PreparedSong?
     private var error: Error?
     private let bufferID = UUID().uuidString
-    // Set before start(); completions run on the serial delegate queue.
-    var onComplete: ((PreparedSong) -> Void)?
-    var onFail: ((Error) -> Void)?
+    private var onComplete: ((PreparedSong) -> Void)?
+    private var onFail: ((Error) -> Void)?
+    /// Also delivers a preloaded song that finished before it was promoted.
+    func observe(complete: @escaping (PreparedSong) -> Void, failed: @escaping (Error) -> Void) {
+        work.async {
+            self.onComplete = complete; self.onFail = failed
+            if let result = self.result { complete(result) }
+            else if let error = self.error { failed(error) }
+        }
+    }
     var completedSong: PreparedSong? { work.sync { result } }
     var failure: Error? { work.sync { error } }
     var isFinished: Bool { work.sync { terminal } }
@@ -117,7 +124,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         let id = UUID()
         try await withTaskCancellationHandler(operation: {
             try Task.checkCancellation()
-            try await withCheckedThrowingContinuation { continuation in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 work.async {
                     if self.cancelled { continuation.resume(throwing: CancellationError()) }
                     else if let error = self.error { continuation.resume(throwing: error) }

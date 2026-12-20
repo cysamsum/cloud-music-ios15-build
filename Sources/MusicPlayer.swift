@@ -19,6 +19,7 @@ enum PlaybackClock {
     @Published var elapsed: Double = 0
     @Published var playing = false
     @Published var buffering = false
+    @Published private(set) var artworkNetworkPaused = false
     @Published var duration: Double = 0
     @Published var effectsStatus = "播放后显示音效状态"
     @Published var cacheStatus = "歌曲播放时自动保存到已启用的离线缓存"
@@ -239,6 +240,9 @@ enum PlaybackClock {
         attemptedRoutes = []; wantedPlayback = true; playing = true; buffering = true
         sourceIdentity = SHA256.hash(data: Data(server.identity.utf8)).map { String(format: "%02x", $0) }.joined()
         saveQueue(); updateNowPlaying()
+        artworkNetworkPaused = true
+        await ArtworkStore.shared.suspendForAudio(owner: request)
+        guard token == request, wantedPlayback else { throw CancellationError() }
         let task = Task<(PreparedSong,Server),Error> {
             if let buffered { return (buffered.song,buffered.server) }
             if let promoted {
@@ -274,11 +278,18 @@ enum PlaybackClock {
             try PlaybackAudioSession.activate(); EqualizerSettings.shared.apply()
             try await installItem(url: result.0.url, track: track, server: result.1, position: elapsed, request: request)
             guard token == request else { throw CancellationError() }
+            if !playingFromProgressive || progressive?.completedSong != nil {
+                await ArtworkStore.shared.resumeAfterAudio(owner: request)
+                if token == request { artworkNetworkPaused = false }
+            }
             presentationRequest += 1; updateNowPlaying(); saveQueue()
             prefetchNext(request: request, server: server)
         } catch {
             PlaybackDiagnostics.shared.record("play_request_failed",PlaybackDiagnostics.failure(error).merging(["request":request.uuidString,"still_current":token == request]) { _,new in new })
             if token == request {
+                artworkNetworkPaused = false
+                await ArtworkStore.shared.resumeAfterAudio(owner: request)
+                guard token == request else { throw error }
                 progressive?.cancel(); progressive = nil; playingFromProgressive = false
                 preparationTask = nil; wantedPlayback = false; player.pause(); playing = false; buffering = false
                 if lease.expired { self.error = "后台准备音频时间不足，请回到应用点击播放重试" }
@@ -359,18 +370,17 @@ enum PlaybackClock {
             candidate = nil
             progressive = handle; progressiveServer = endpoint; playingFromProgressive = true
             attemptedRoutes.insert(endpoint.address)
-            handle.onComplete = { [weak self, weak handle] song in
+            handle.observe(complete: { [weak self, weak handle] song in
                 Task { @MainActor in
                     guard let self, let handle, self.token == request, self.progressive === handle else { return }
                     await self.progressiveCompleted(song, request: request)
                 }
-            }
-            handle.onFail = { [weak self, weak handle] failure in
+            }, failed: { [weak self, weak handle] failure in
                 Task { @MainActor in
                     guard let self, let handle, self.token == request, self.progressive === handle else { return }
                     PlaybackDiagnostics.shared.record("progressive_transport_failed",PlaybackDiagnostics.failure(failure))
                 }
-            }
+            })
             do {
                 try await handle.waitPreRoll()
                 let url = try await handle.playbackURL()
@@ -395,6 +405,9 @@ enum PlaybackClock {
     }
     private func progressiveCompleted(_ song: PreparedSong, request: UUID) async {
         guard token == request, playingFromProgressive else { return }
+        await ArtworkStore.shared.resumeAfterAudio(owner: request)
+        guard token == request else { return }
+        artworkNetworkPaused = false
         // Keep the same AVPlayerItem: completing a download is not a seek/restart.
         if song.duration > 0 { duration = song.duration }
         if await AudioCache.shared.limit > 0, let track = current, let server = progressiveServer {
@@ -410,6 +423,9 @@ enum PlaybackClock {
         // A transport/parser failure must leave this song selected. Never advance
         // the playlist, restart at zero, or silently discard buffered audio.
         let failure = progressive?.failure
+        let owner = token
+        Task { await ArtworkStore.shared.resumeAfterAudio(owner: owner) }
+        artworkNetworkPaused = false
         pause()
         error = failure.map { Self.failure($0, stage: "串流中断") } ?? "音频提前结束，已保留当前歌曲与位置，请点击播放重试"
     }
@@ -588,6 +604,9 @@ enum PlaybackClock {
         // A cancelled prefetch must never be promoted after resuming.
     }
     func stop() {
+        let owner = token
+        Task { await ArtworkStore.shared.resumeAfterAudio(owner: owner) }
+        artworkNetworkPaused = false
         pause(); prefetchTask = nil; prefetchKey = nil; prefetchIdentity = nil; token = UUID(); seekGeneration = UUID(); pendingPosition = nil; restoreInFlight = false
         artworkTask?.cancel(); clearObserver(); itemObserver = nil; player.replaceCurrentItem(with: nil)
         progressive?.cancel(); progressive = nil; playingFromProgressive = false; nextPreload?.handle.cancel(); nextPreload = nil; progressiveServer = nil
