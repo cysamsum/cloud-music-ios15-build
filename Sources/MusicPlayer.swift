@@ -287,7 +287,10 @@ enum PlaybackClock {
             guard token == request else { throw CancellationError() }
             if !playingFromProgressive || progressive?.completedSong != nil {
                 await ArtworkStore.shared.resumeAfterAudio(owner: request)
-                if token == request { artworkNetworkPaused = false }
+                if token == request {
+                    artworkNetworkPaused = false
+                    startArtwork(track: track, server: result.1, request: request)
+                }
             }
             presentationRequest += 1; updateNowPlaying(); saveQueue()
             prefetchNext(request: request, server: server)
@@ -416,6 +419,7 @@ enum PlaybackClock {
         await ArtworkStore.shared.resumeAfterAudio(owner: request)
         guard token == request else { return }
         artworkNetworkPaused = false
+        if let track = current, let server = progressiveServer { startArtwork(track: track, server: server, request: request) }
         // Keep the same AVPlayerItem: completing a download is not a seek/restart.
         if song.duration > 0 { duration = song.duration }
         if await AudioCache.shared.limit > 0, let track = current, let server = progressiveServer {

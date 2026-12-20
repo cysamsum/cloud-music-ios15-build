@@ -137,13 +137,15 @@ final class ProgressiveBufferTests: XCTestCase {
     }
     @MainActor func testRealPlayerWaitsThroughAnUnderRunWithoutChangingItemOrAdvancingQueue() async throws {
         let defaults = UserDefaults.standard
-        let oldRate = defaults.object(forKey: "streamBitRate"), oldCache = defaults.object(forKey: "cacheMB")
+        let oldRate = defaults.object(forKey: "streamBitRate"), oldCache = defaults.object(forKey: "cacheMB"), oldCover = defaults.object(forKey: "autoAlbumCover")
         defaults.set(64, forKey: "streamBitRate"); defaults.set(0, forKey: "cacheMB")
+        defaults.set(false, forKey: "autoAlbumCover")
         let player = MusicPlayer.shared; player.stop(); player.shuffle = false
         defer {
             player.stop()
             if let oldRate { defaults.set(oldRate,forKey: "streamBitRate") } else { defaults.removeObject(forKey: "streamBitRate") }
             if let oldCache { defaults.set(oldCache,forKey: "cacheMB") } else { defaults.removeObject(forKey: "cacheMB") }
+            if let oldCover { defaults.set(oldCover,forKey: "autoAlbumCover") } else { defaults.removeObject(forKey: "autoAlbumCover") }
         }
         let mp3 = try XCTUnwrap(Bundle(for: ProgressiveBufferTests.self).url(forResource: "silence-24s", withExtension: "mp3"))
         let audio = try Data(contentsOf: mp3)
@@ -163,5 +165,12 @@ final class ProgressiveBufferTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(item.currentTime().seconds, 8, "status=\(item.status.rawValue) failure=\(String(describing: item.error))")
         XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentItem === item)
         XCTAssertTrue(player.error.isEmpty, player.error)
+        for _ in 0..<100 {
+            if player.diagnosticSnapshot()["progressive_complete"] as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(player.diagnosticSnapshot()["progressive_complete"] as? Bool, true)
+        XCTAssertFalse(ArtworkNetworkState.shared.paused)
+        XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentItem === item, "Download completion must not replace the playing item")
     }
 }
