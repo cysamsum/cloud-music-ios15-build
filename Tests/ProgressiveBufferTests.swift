@@ -60,6 +60,43 @@ private final class ChunkedAudioFixture: @unchecked Sendable {
 }
 
 final class ProgressiveBufferTests: XCTestCase {
+    @MainActor func testStreamingKitPauseResumeAndUnknownLengthSeekPreserveTheSelectedSong() async throws {
+        let defaults=UserDefaults.standard, player=MusicPlayer.shared
+        let keys=["streamBitRate","cacheMB","autoAlbumCover"], previous=["streamBitRate","cacheMB","autoAlbumCover"].map { defaults.object(forKey:$0) }
+        defaults.set(64,forKey:keys[0]); defaults.set(0,forKey:keys[1]); defaults.set(false,forKey:keys[2])
+        player.stop(); player.shuffle=false; player.repeatQueue=false
+        defer {
+            player.stop()
+            for (key,value) in zip(keys,previous) {
+                if let value { defaults.set(value,forKey:key) } else { defaults.removeObject(forKey:key) }
+            }
+        }
+        let file=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"silence-24s",withExtension:"mp3"))
+        let audio=try Data(contentsOf:file)
+        let fixture=try ChunkedAudioFixture(chunks:[Data(audio.prefix(96_044)),Data(audio.dropFirst(96_044))],gap:4,mime:"audio/mpeg")
+        defer { fixture.stop() }
+        var track=Track(["id":"seek-transcode","duration":24]); track.directURL=try await fixture.start().absoluteString
+        try await player.play([track])
+        let output=try XCTUnwrap(player.debugCurrentOutput)
+        for _ in 0..<40 { if player.debugOutputPosition>=1 { break }; try await Task.sleep(for:.milliseconds(100)) }
+        XCTAssertGreaterThan(player.debugOutputPosition,0.9)
+        player.pause(); let paused=player.debugOutputPosition
+        try await Task.sleep(for:.seconds(1))
+        XCTAssertEqual(player.debugOutputPosition,paused,accuracy:0.1)
+        player.resume()
+        for _ in 0..<30 { if player.debugOutputPosition>paused+0.5 { break }; try await Task.sleep(for:.milliseconds(100)) }
+        XCTAssertGreaterThan(player.debugOutputPosition,paused+0.4)
+        XCTAssertEqual(player.diagnosticSnapshot()["progressive_complete"] as? Bool,false)
+        player.seek(17)
+        XCTAssertEqual(player.diagnosticSnapshot()["pending_seek"] as? Double,17)
+        for _ in 0..<120 { if player.debugOutputPosition>17.5 { break }; try await Task.sleep(for:.milliseconds(100)) }
+        XCTAssertGreaterThan(player.debugOutputPosition,17.4,"Deferred seek must resume from the target after the real length arrives")
+        XCTAssertLessThan(player.debugOutputPosition,20)
+        XCTAssertTrue(player.debugCurrentOutput === output)
+        XCTAssertEqual(fixture.requests,1)
+        XCTAssertEqual(player.index,0)
+        XCTAssertTrue(player.error.isEmpty,player.error)
+    }
     @MainActor func testUnknownLengthMP3EndsOnceWithStreamingKitWithoutReopeningTheBeginning() async throws {
         let defaults=UserDefaults.standard
         let keys=["streamBitRate","cacheMB","autoAlbumCover"]

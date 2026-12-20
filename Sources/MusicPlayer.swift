@@ -189,7 +189,7 @@ enum PlaybackClock {
             let request = token
             streamingProgressTask = Task { [weak self] in
                 while !Task.isCancelled {
-                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    do { try await Task.sleep(for: .seconds(self?.visible == false ? 30 : 1)) } catch { return }
                     guard let self, self.token == request, self.streaming != nil else { return }
                     self.readProgress(publish:self.visible)
                     if Date().timeIntervalSince(self.lastCheckpoint) >= 60 { self.savePosition() }
@@ -534,7 +534,7 @@ enum PlaybackClock {
             }
         }
         PlaybackDiagnostics.shared.record("install_streamingkit",["request":request.uuidString,"position":0,"duration":track.duration])
-        output.playSource(handle.streamingSource,identifier:request.uuidString)
+        output.play(handle.streamingSource,identifier:request.uuidString)
         effectsStatus = "StreamingKit 音效已接入"
         observeProgress()
     }
