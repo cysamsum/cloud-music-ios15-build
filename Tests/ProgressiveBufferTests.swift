@@ -14,7 +14,9 @@ private final class ChunkedAudioFixture: @unchecked Sendable {
     let chunked: Bool
     let responseDelay: Double
     let mime: String
-    init(chunks: [Data], gap: Double, chunked: Bool = true, responseDelay: Double = 0, mime: String = "audio/wav") throws {
+    let firstRequestSilent: Bool
+    init(chunks: [Data], gap: Double, chunked: Bool = true, responseDelay: Double = 0, mime: String = "audio/wav", firstRequestSilent: Bool = false) throws {
+        self.firstRequestSilent = firstRequestSilent
         self.mime = mime
         self.chunks = chunks; self.gap = gap; self.chunked = chunked; self.responseDelay = responseDelay
         listener = try NWListener(using: .tcp, on: .any)
@@ -25,6 +27,7 @@ private final class ChunkedAudioFixture: @unchecked Sendable {
             self.starts += 1; self.connections.append(connection)
             connection.start(queue: self.work)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { _,_,_,_ in
+                if self.firstRequestSilent && self.starts == 1 { return }
                 let framing = self.chunked ? "Transfer-Encoding: chunked" : "Content-Length: \(self.chunks.reduce(0) { $0 + $1.count })"
                 let header = "HTTP/1.1 200 OK\r\nContent-Type: \(self.mime)\r\n\(framing)\r\nConnection: close\r\n\r\n"
                 var index = 0
@@ -71,6 +74,56 @@ final class ProgressiveBufferTests: XCTestCase {
         XCTAssertFalse(ProgressivePolicy.isNaturalEnd(complete: true, actual: 12.12, duration: 205))
         XCTAssertFalse(ProgressivePolicy.isNaturalEnd(complete: false, actual: 205, duration: 205))
         XCTAssertTrue(ProgressivePolicy.isNaturalEnd(complete: true, actual: 205, duration: 205))
+    }
+    func testRebufferUsesEightSecondsOrTheCompleteTailInsteadOfWaitingForMostOfTheSong() {
+        XCTAssertFalse(ProgressivePolicy.canResume(bufferedAhead: 0, remaining: 175, complete: false))
+        XCTAssertFalse(ProgressivePolicy.canResume(bufferedAhead: 7.9, remaining: 175, complete: false))
+        XCTAssertTrue(ProgressivePolicy.canResume(bufferedAhead: 8, remaining: 175, complete: false))
+        XCTAssertFalse(ProgressivePolicy.canResume(bufferedAhead: 2, remaining: 3, complete: true))
+        XCTAssertTrue(ProgressivePolicy.canResume(bufferedAhead: 2.9, remaining: 3, complete: true))
+        XCTAssertFalse(ProgressivePolicy.canResume(bufferedAhead: .nan, remaining: 3, complete: true))
+    }
+    @MainActor func testKnownLengthLongSongResumesBeforeTheRestOfTheDownloadAndHonoursPause() async throws {
+        let defaults = UserDefaults.standard
+        let keys = ["streamBitRate", "cacheMB", "autoAlbumCover"]
+        let previous = keys.map { defaults.object(forKey: $0) }
+        defaults.set(64, forKey: keys[0]); defaults.set(0, forKey: keys[1]); defaults.set(false, forKey: keys[2])
+        let player = MusicPlayer.shared; player.stop(); player.shuffle = false
+        defer {
+            player.stop()
+            for (key, value) in zip(keys, previous) {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+        }
+        let mp3 = try XCTUnwrap(Bundle(for: ProgressiveBufferTests.self).url(forResource: "silence-180s", withExtension: "mp3"))
+        let audio = try Data(contentsOf: mp3)
+        // Six seconds initially, then twelve seconds at t=9. The remaining
+        // 162 seconds do not arrive until t=18. Reproduce a known-length song
+        // that has enough buffered audio but AVPlayer predicts another stall.
+        let fixture = try ChunkedAudioFixture(chunks: [Data(audio.prefix(96_044)), audio.subdata(in: 96_044..<288_044), Data(audio.dropFirst(288_044))], gap: 9, chunked: false, mime: "audio/mpeg")
+        defer { fixture.stop() }
+        var track = Track(["id":"long-slow-current", "duration":180])
+        track.directURL = try await fixture.start().absoluteString
+        let next = Track(["id":"must-not-advance", "streamUrl":"http://127.0.0.1:1/unused"], kind: "radio")
+        let started = Date()
+        try await player.play([track,next])
+        let item = try XCTUnwrap(player.debugCurrentItem)
+        var stalled = false
+        while Date().timeIntervalSince(started) < 15 {
+            if player.buffering, item.currentTime().seconds > 4 { stalled = true }
+            if item.currentTime().seconds >= 8 { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertTrue(stalled, "Fixture must exercise an actual underrun")
+        XCTAssertGreaterThanOrEqual(item.currentTime().seconds, 8, "Must resume from the twelve-second refill before t=18")
+        XCTAssertEqual(player.diagnosticSnapshot()["progressive_complete"] as? Bool, false)
+        XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentItem === item)
+        XCTAssertEqual(fixture.requests, 1); XCTAssertTrue(player.error.isEmpty, player.error)
+        player.pause()
+        let paused = item.currentTime().seconds
+        try await Task.sleep(for: .seconds(2))
+        XCTAssertEqual(item.currentTime().seconds, paused, accuracy: 0.15)
+        XCTAssertFalse(player.playing); XCTAssertFalse(player.buffering)
     }
     func testUnknownContentLengthDoesNotCompleteOrValidateTheFirstChunk() async throws {
         let audio = try Data(contentsOf: IntegrationFixture.audio(seconds: 20))
@@ -125,7 +178,7 @@ final class ProgressiveBufferTests: XCTestCase {
         let fixture = try ChunkedAudioFixture(chunks: [Data(repeating: 1,count: 240_000)], gap: 0.5, responseDelay: 2)
         defer { fixture.stop() }
         let url = try await fixture.start()
-        let buffer = ProgressiveSongBuffer(url: url, expectedDuration: 20, bitRateKbps: 128, idleTimeout: 0.25, totalTimeout: 2)
+        let buffer = ProgressiveSongBuffer(url: url, expectedDuration: 20, bitRateKbps: 128, idleTimeout: 0.25, totalTimeout: 0.6)
         do { try await buffer.waitPreRoll(); XCTFail("Silent connection must time out") }
         catch { XCTAssertEqual((error as NSError).code, NSURLErrorTimedOut) }
         let cancelled = ProgressiveSongBuffer(url: url, expectedDuration: 20, bitRateKbps: 128)
@@ -134,6 +187,18 @@ final class ProgressiveBufferTests: XCTestCase {
         do { try await waiter.value; XCTFail("Cancellation must throw") }
         catch { XCTAssertTrue(OperationCancellation.contains(error)) }
         cancelled.cancel()
+    }
+    func testIdleWatchdogReconnectsInsteadOfFailingBeforeRetry() async throws {
+        let audio = try Data(contentsOf: IntegrationFixture.audio(seconds: 20))
+        let fixture = try ChunkedAudioFixture(chunks: [audio], gap: 0.05, chunked: false, firstRequestSilent: true)
+        defer { fixture.stop() }
+        let buffer = ProgressiveSongBuffer(url: try await fixture.start(), expectedDuration: 20, bitRateKbps: 128, idleTimeout: 0.3, totalTimeout: 10)
+        defer { buffer.cancel() }
+        try await buffer.waitPreRoll()
+        XCTAssertEqual(fixture.requests, 2)
+        for _ in 0..<100 { if buffer.isFinished { break }; try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertNotNil(buffer.completedSong); XCTAssertNil(buffer.failure)
+        XCTAssertEqual(try Data(contentsOf: buffer.fileURL), audio)
     }
     @MainActor func testRealPlayerWaitsThroughAnUnderRunWithoutChangingItemOrAdvancingQueue() async throws {
         let defaults = UserDefaults.standard

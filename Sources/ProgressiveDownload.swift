@@ -9,6 +9,11 @@ enum ProgressivePolicy {
     }
     /// Never let a next-song transfer compete with an unfinished current song.
     static let preloadLead: Double = 30
+    static let resumeBufferSeconds: Double = 8
+    static func canResume(bufferedAhead: Double, remaining: Double, complete: Bool) -> Bool {
+        guard bufferedAhead.isFinite, bufferedAhead > 0 else { return false }
+        return bufferedAhead >= resumeBufferSeconds || (complete && remaining.isFinite && remaining > 0 && bufferedAhead >= max(0.05, remaining - 0.15))
+    }
     static func canPreload(currentComplete: Bool, remaining: Double) -> Bool {
         currentComplete && remaining.isFinite && remaining > 0 && remaining <= preloadLead
     }
@@ -33,6 +38,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
     private let skipValidation: Bool
     private var session: URLSession!
     private var task: URLSessionDataTask?
+    private var watchdogTimedOutTask: Int?
     private var timer: DispatchSourceTimer?
     private var file: FileHandle?
     private var initialError: Error?
@@ -105,7 +111,13 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         timer.setEventHandler { [weak self] in
             guard let self, !self.terminal else { return }
             let now = ProcessInfo.processInfo.systemUptime
-            if now-self.lastProgress >= self.idleTimeout || now-self.startedAt >= self.totalTimeout { self.fail(URLError(.timedOut)) }
+            if now-self.startedAt >= self.totalTimeout { self.fail(URLError(.timedOut)); return }
+            if now-self.lastProgress >= self.idleTimeout, let task = self.task, self.watchdogTimedOutTask == nil {
+                // Route the watchdog through the same bounded reconnect path as
+                // URLSession timeouts. Failing here used to bypass both retries.
+                self.watchdogTimedOutTask = task.taskIdentifier
+                task.cancel()
+            }
         }
         timer.resume()
     }
@@ -223,7 +235,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
             completionHandler(.cancel); fail(MusicError("歌曲超过 64 MB 临时缓冲上限，请降低转码码率")); return
         }
         mime = http.mimeType?.hasPrefix("audio/") == true ? http.mimeType! : "audio/mpeg"
-        PlaybackDiagnostics.shared.record("progressive_http_response", ["buffer_id": bufferID,"http_status":http.statusCode,"expected_bytes":length ?? -1,"retry":retries])
+        PlaybackDiagnostics.shared.record("progressive_http_response", ["buffer_id": bufferID,"http_status":http.statusCode,"expected_bytes":length ?? -1,"retry":retries,"verified_range_available":validator != nil && length != nil])
         publish(); completionHandler(.allow)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -263,7 +275,9 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard !terminal else { return }
-        if let error {
+        let failure: Error? = watchdogTimedOutTask == task.taskIdentifier ? URLError(.timedOut) : error
+        watchdogTimedOutTask = nil; self.task = nil
+        if let error = failure {
             if ServerRetry.allowed(error), retries < 2 {
                 retries += 1; lastProgress = ProcessInfo.processInfo.systemUptime
                 PlaybackDiagnostics.shared.record("progressive_reconnect", ["buffer_id":bufferID,"bytes":bytes,"attempt":retries,"verified_range":validator != nil && length != nil])

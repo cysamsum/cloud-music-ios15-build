@@ -498,6 +498,10 @@ enum PlaybackClock {
     }
     private func monitorStall() {
         stallTask?.cancel(); stallTask = nil
+        if playingFromProgressive {
+            monitorProgressiveBuffer()
+            return
+        }
         guard wantedPlayback, !interruptedPlayback, !playingFromProgressive, localURL == nil, preparationTask == nil,
               current?.kind == "radio" || Credentials.loadConfiguration().automaticFailover,
               let item = player.currentItem, player.timeControlStatus == .waitingToPlayAtSpecifiedRate || pendingPosition != nil else { return }
@@ -507,6 +511,47 @@ enum PlaybackClock {
             guard let self, let item, self.token == request, self.wantedPlayback, self.player.currentItem === item,
                   self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate || self.pendingPosition != nil else { return }
             self.handleFailure(URLError(.timedOut))
+        }
+    }
+    private func progressiveBufferedAhead(_ item: AVPlayerItem) -> Double {
+        let position = item.currentTime().seconds
+        guard position.isFinite else { return 0 }
+        return item.loadedTimeRanges.reduce(0) { ahead, value in
+            let range = value.timeRangeValue
+            let start = range.start.seconds, end = CMTimeRangeGetEnd(range).seconds
+            guard start.isFinite, end.isFinite, start <= position + 0.1, end > position else { return ahead }
+            return max(ahead, end - position)
+        }
+    }
+    private func monitorProgressiveBuffer() {
+        guard wantedPlayback, !interruptedPlayback, preparationTask == nil, pendingPosition == nil,
+              let handle = progressive, let item = player.currentItem,
+              player.timeControlStatus == .waitingToPlayAtSpecifiedRate else { return }
+        let request = token
+        // AVPlayer's automatic HTTP heuristic may wait for a minute of audio
+        // after an underrun. Use decoded time ranges, not bitrate estimates, to
+        // resume the SAME item once a bounded amount of real audio is ready.
+        stallTask = Task { [weak self, weak item, weak handle] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard let self, let item, let handle, self.token == request,
+                      self.progressive === handle, self.player.currentItem === item,
+                      self.wantedPlayback, !self.interruptedPlayback,
+                      self.pendingPosition == nil, !self.restoreInFlight else { return }
+                if self.player.timeControlStatus == .playing { return }
+                let ahead = self.progressiveBufferedAhead(item)
+                let complete = handle.completedSong != nil
+                let remaining = (handle.completedSong?.duration ?? self.duration) - item.currentTime().seconds
+                if item.status == .readyToPlay,
+                   ProgressivePolicy.canResume(bufferedAhead: ahead, remaining: remaining, complete: complete) {
+                    PlaybackDiagnostics.shared.record("progressive_resume_buffer_ready", self.diagnosticSnapshot().merging(["buffered_ahead":ahead]) { _,new in new })
+                    self.player.playImmediately(atRate: 1)
+                    self.updateNowPlaying()
+                } else if handle.failure != nil, ahead < 0.1 {
+                    self.progressiveBufferEnd(request: request)
+                    return
+                }
+            }
         }
     }
     private func recoverRadio(reason: String) {
@@ -690,6 +735,9 @@ enum PlaybackClock {
         fields["progressive_bytes"] = progressive?.progress.bytes ?? 0
         fields["playing_from_progressive"] = playingFromProgressive
         fields["progressive_complete"] = progressive?.completedSong != nil
+        fields["download_idle_seconds"] = progressive?.progress.idle ?? 0
+        fields["waiting_reason"] = player.reasonForWaitingToPlay?.rawValue ?? ""
+        fields["buffered_ahead"] = item.map { progressiveBufferedAhead($0) } ?? 0
         fields["source_mode"] = playingFromProgressive ? "growing_http_buffer" : fields["source_mode"]
         fields["audio_interrupted"] = interruptedPlayback
         fields["thermal_state"] = ProcessInfo.processInfo.thermalState.rawValue
