@@ -122,6 +122,8 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         timer.resume()
     }
     private func requestDownload() {
+        // The backoff is not time spent waiting for bytes on this connection.
+        lastProgress = ProcessInfo.processInfo.systemUptime
         var request = URLRequest(url: streamURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: idleTimeout)
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         resumingRange = bytes > 0 && validator != nil && length != nil
