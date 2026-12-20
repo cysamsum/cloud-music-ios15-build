@@ -143,7 +143,9 @@ final class ProgressiveBufferTests: XCTestCase {
         var track = Track(["id":"slow-current","duration":24])
         let source = try await fixture.start(); track.directURL = source.absoluteString
         let next = Track(["id":"must-not-advance","streamUrl":"http://127.0.0.1:1/unused"], kind: "radio")
+        let started = Date()
         try await player.play([track,next])
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3, "Playback preparation must not wait for the whole transfer")
         let item = try XCTUnwrap(player.debugCurrentItem)
         try await Task.sleep(for: .seconds(4))
         XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentItem === item)

@@ -227,16 +227,19 @@ struct Artwork: View {
     var revision=0
     @AppStorage("autoAlbumCover") private var autoCover=true
     @State private var result:AlbumArtwork?
-    @ObservedObject private var player = MusicPlayer.shared
+    @State private var displayedKey = ""
+    @ObservedObject private var network = ArtworkNetworkState.shared
     var body: some View {
         Group {
             if let result { Image(uiImage:result.image).resizable().scaledToFill() }
             else { placeholder }
         }.clipped().overlay(alignment:.bottom) {
             if showSource, let result { Text(result.source).font(.caption2).padding(6).background(.ultraThinMaterial,in:Capsule()).padding(8) }
-        }.task(id:ArtworkStore.key(track,server:Credentials.load())+"|\(onlineFallback)|\(autoCover)|\(revision)|\(player.artworkNetworkPaused)") {
-            let loaded=await ArtworkStore.shared.load(track,server:Credentials.load(),online:onlineFallback && autoCover,force:revision>0,allowNetwork:!player.artworkNetworkPaused)
-            if !Task.isCancelled { result=loaded }
+        }.task(id:ArtworkStore.key(track,server:Credentials.load())+"|\(onlineFallback)|\(autoCover)|\(revision)|\(network.paused)") {
+            let key = ArtworkStore.key(track,server:Credentials.load())
+            if displayedKey != key { result = nil; displayedKey = key }
+            let loaded=await ArtworkStore.shared.load(track,server:Credentials.load(),online:onlineFallback && autoCover,force:revision>0,allowNetwork:!network.paused)
+            if !Task.isCancelled, let loaded { result=loaded }
         }
     }
     private var placeholder: some View { ZStack { LinearGradient(colors: [.indigo.opacity(0.7), .purple.opacity(0.4)], startPoint: .topLeading, endPoint: .bottomTrailing); Image(systemName: "music.note").font(.largeTitle).foregroundStyle(.white) } }

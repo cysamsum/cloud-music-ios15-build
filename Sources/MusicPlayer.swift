@@ -19,7 +19,9 @@ enum PlaybackClock {
     @Published var elapsed: Double = 0
     @Published var playing = false
     @Published var buffering = false
-    @Published private(set) var artworkNetworkPaused = false
+    private var artworkNetworkPaused = false {
+        didSet { ArtworkNetworkState.shared.paused = artworkNetworkPaused }
+    }
     @Published var duration: Double = 0
     @Published var effectsStatus = "播放后显示音效状态"
     @Published var cacheStatus = "歌曲播放时自动保存到已启用的离线缓存"
@@ -242,7 +244,12 @@ enum PlaybackClock {
         saveQueue(); updateNowPlaying()
         artworkNetworkPaused = true
         await ArtworkStore.shared.suspendForAudio(owner: request)
-        guard token == request, wantedPlayback else { throw CancellationError() }
+        guard token == request, wantedPlayback else {
+            adopted?.handle.cancel()
+            await ArtworkStore.shared.resumeAfterAudio(owner: request)
+            if token == request { artworkNetworkPaused = false }
+            throw CancellationError()
+        }
         let task = Task<(PreparedSong,Server),Error> {
             if let buffered { return (buffered.song,buffered.server) }
             if let promoted {
@@ -285,6 +292,7 @@ enum PlaybackClock {
             presentationRequest += 1; updateNowPlaying(); saveQueue()
             prefetchNext(request: request, server: server)
         } catch {
+            adopted?.handle.cancel()
             PlaybackDiagnostics.shared.record("play_request_failed",PlaybackDiagnostics.failure(error).merging(["request":request.uuidString,"still_current":token == request]) { _,new in new })
             if token == request {
                 artworkNetworkPaused = false

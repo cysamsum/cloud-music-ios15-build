@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import UIKit
 import ImageIO
 import CryptoKit
@@ -75,6 +76,10 @@ enum AlbumMatch {
 }
 
 struct AlbumArtwork { let image: UIImage; let source: String }
+@MainActor final class ArtworkNetworkState: ObservableObject {
+    static let shared = ArtworkNetworkState()
+    @Published var paused = false
+}
 private final class ArtworkBox: NSObject { let result:AlbumArtwork; init(_ result:AlbumArtwork) { self.result = result } }
 private actor ArtworkSlots {
     private var busy=0

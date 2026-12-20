@@ -42,6 +42,22 @@ final class ArtworkTests:XCTestCase {
         let cached = await ArtworkStore(directory:root,session:session).load(track,server:server,online:true)
         XCTAssertEqual(cached?.source,found?.source); XCTAssertEqual(CoverProtocol.requests.count,count)
         XCTAssertNotEqual(ArtworkStore.key(track,server:server,online:true),ArtworkStore.key(track,server:server,online:false))
+        let owner = UUID(), replacement = UUID()
+        await store.suspendForAudio(owner: owner)
+        // Disk/memory artwork still works while audio owns the connection budget.
+        let whilePaused = await store.load(track,server:server,online:true,allowNetwork:false)
+        XCTAssertNotNil(whilePaused)
+        var uncached = track; uncached.id = "uncached"
+        let deferred = await store.load(uncached,server:server,online:true)
+        XCTAssertNil(deferred); XCTAssertEqual(CoverProtocol.requests.count,count)
+        await store.suspendForAudio(owner: replacement)
+        await store.resumeAfterAudio(owner: owner)
+        let stillDeferred = await store.load(uncached,server:server,online:true)
+        XCTAssertNil(stillDeferred); XCTAssertEqual(CoverProtocol.requests.count,count)
+        await store.resumeAfterAudio(owner: replacement)
+        let resumed = await store.load(uncached,server:server,online:true)
+        XCTAssertNotNil(resumed)
+        XCTAssertGreaterThan(CoverProtocol.requests.count,count)
     }
     func testBrainzRecordingParserUsesReleaseCoverAndRejectsWrongArtist() {
         let root:[String:Any] = ["recordings":[["id":"recording","title":"Always Be My Baby","length":258000,"artist-credit":[["name":"Mariah Carey"]],"releases":[["id":"a9b3b9b7-39e8-47b5-8532-fdf33885e046","title":"Daydream"]]]]]
