@@ -527,7 +527,12 @@ enum PlaybackClock {
             guard token == request, artworkWindowOpen == allowed, artworkNetworkPaused else { return }
             ArtworkNetworkState.shared.playbackKey = allowed ? track.key : nil
             PlaybackDiagnostics.shared.record("playback_cover_window", ["allowed":allowed,"buffered_ahead":ahead,"track_id":PlaybackDiagnostics.identity(track.key)])
-            if allowed { startArtwork(track: track, server: server, request: request) }
+            if allowed {
+                // A readyToPlay cover lookup may still be returning its earlier
+                // "audio owns network" result. Replace that lookup explicitly.
+                artworkTask?.cancel(); artworkTask = nil
+                startArtwork(track: track, server: server, request: request)
+            }
         }
     }
     private func monitorStall() {
