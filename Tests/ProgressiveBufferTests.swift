@@ -60,6 +60,43 @@ private final class ChunkedAudioFixture: @unchecked Sendable {
 }
 
 final class ProgressiveBufferTests: XCTestCase {
+    @MainActor func testUnknownLengthMP3EndsOnceWithStreamingKitWithoutReopeningTheBeginning() async throws {
+        let defaults=UserDefaults.standard
+        let keys=["streamBitRate","cacheMB","autoAlbumCover"]
+        let previous=keys.map { defaults.object(forKey:$0) }
+        defaults.set(64,forKey:keys[0]); defaults.set(0,forKey:keys[1]); defaults.set(false,forKey:keys[2])
+        let player=MusicPlayer.shared; player.stop(); player.shuffle=false; player.repeatQueue=false
+        defer {
+            player.stop()
+            for (key,value) in zip(keys,previous) {
+                if let value { defaults.set(value,forKey:key) } else { defaults.removeObject(forKey:key) }
+            }
+        }
+        let file=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"silence-24s",withExtension:"mp3"))
+        let audio=try Data(contentsOf:file)
+        let fixture=try ChunkedAudioFixture(chunks:[audio],gap:0.3,mime:"audio/mpeg")
+        defer { fixture.stop() }
+        var track=Track(["id":"finite-transcode","duration":24]); track.directURL=try await fixture.start().absoluteString
+        try await player.play([track])
+        let output=try XCTUnwrap(player.debugCurrentOutput)
+        XCTAssertEqual(player.diagnosticSnapshot()["playback_engine"] as? String,"StreamingKit")
+        var previousPosition=0.0
+        for _ in 0..<400 {
+            let position=player.debugOutputPosition
+            XCTAssertGreaterThanOrEqual(position+0.1,previousPosition,"Decoded playback must not silently restart")
+            previousPosition=position
+            if !player.playing && position>=23.8 { break }
+            try await Task.sleep(for:.milliseconds(100))
+        }
+        XCTAssertFalse(player.playing,"A finite transcode must end instead of looping as a live stream")
+        XCTAssertGreaterThan(player.debugOutputPosition,23.8)
+        XCTAssertLessThan(player.debugOutputPosition,24.5)
+        XCTAssertEqual(fixture.requests,1)
+        XCTAssertTrue(player.debugCurrentOutput === output)
+        XCTAssertTrue(player.error.isEmpty,player.error)
+        XCTAssertGreaterThan(CMGetAudioEffectsFrames(),UInt64(22*44_100))
+        XCTAssertLessThan(CMGetAudioEffectsFrames(),UInt64(25*44_100),"Must output the song only once")
+    }
     func testPreRollAndPreloadNeverCompeteWithCurrentTransfer() {
         XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 320), 480_000)
         XCTAssertEqual(ProgressivePolicy.preRollBytes(expectedDuration: 300, bitRateKbps: 64), 96_000)
@@ -107,22 +144,22 @@ final class ProgressiveBufferTests: XCTestCase {
         let next = Track(["id":"must-not-advance", "streamUrl":"http://127.0.0.1:1/unused"], kind: "radio")
         let started = Date()
         try await player.play([track,next])
-        let item = try XCTUnwrap(player.debugCurrentItem)
+        let item = try XCTUnwrap(player.debugCurrentOutput)
         var stalled = false
         while Date().timeIntervalSince(started) < 15 {
-            if player.buffering, item.currentTime().seconds > 4 { stalled = true }
-            if item.currentTime().seconds >= 8 { break }
+            if player.buffering, player.debugOutputPosition > 4 { stalled = true }
+            if player.debugOutputPosition >= 8 { break }
             try await Task.sleep(for: .milliseconds(100))
         }
         XCTAssertTrue(stalled, "Fixture must exercise an actual underrun")
-        XCTAssertGreaterThanOrEqual(item.currentTime().seconds, 8, "Must resume from the twelve-second refill before t=18")
+        XCTAssertGreaterThanOrEqual(player.debugOutputPosition, 8, "Must resume from the twelve-second refill before t=18")
         XCTAssertEqual(player.diagnosticSnapshot()["progressive_complete"] as? Bool, false)
-        XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentItem === item)
+        XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentOutput === item)
         XCTAssertEqual(fixture.requests, 1); XCTAssertTrue(player.error.isEmpty, player.error)
         player.pause()
-        let paused = item.currentTime().seconds
+        let paused = player.debugOutputPosition
         try await Task.sleep(for: .seconds(2))
-        XCTAssertEqual(item.currentTime().seconds, paused, accuracy: 0.15)
+        XCTAssertEqual(player.debugOutputPosition, paused, accuracy: 0.15)
         XCTAssertFalse(player.playing); XCTAssertFalse(player.buffering)
     }
     @MainActor func testExhaustedFailedDownloadStopsSpinnerAndPreservesSongAndPosition() async throws {
@@ -148,13 +185,13 @@ final class ProgressiveBufferTests: XCTestCase {
         track.directURL = try await fixture.start().absoluteString
         let next = Track(["id":"must-not-advance", "streamUrl":"http://127.0.0.1:1/unused"], kind: "radio")
         try await player.play([track,next])
-        let item = try XCTUnwrap(player.debugCurrentItem)
+        let item = try XCTUnwrap(player.debugCurrentOutput)
         for _ in 0..<140 { if !player.error.isEmpty { break }; try await Task.sleep(for: .milliseconds(100)) }
         XCTAssertFalse(player.error.isEmpty, "Terminal download failure must become a visible error")
         XCTAssertFalse(player.buffering); XCTAssertFalse(player.playing)
-        XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentItem === item)
-        XCTAssertGreaterThan(item.currentTime().seconds, 4)
-        XCTAssertLessThan(item.currentTime().seconds, 7)
+        XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentOutput === item)
+        XCTAssertGreaterThan(player.debugOutputPosition, 4)
+        XCTAssertLessThan(player.debugOutputPosition, 7)
         XCTAssertEqual(fixture.requests, 1)
     }
     @MainActor func testPlaybackCoverWindowOpensBeforeDownloadCompletionAndClosesOnPause() async throws {
@@ -281,13 +318,13 @@ final class ProgressiveBufferTests: XCTestCase {
         let started = Date()
         try await player.play([track,next])
         XCTAssertLessThan(Date().timeIntervalSince(started), 3, "Playback preparation must not wait for the whole transfer")
-        let item = try XCTUnwrap(player.debugCurrentItem)
+        let item = try XCTUnwrap(player.debugCurrentOutput)
         try await Task.sleep(for: .seconds(4))
-        XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentItem === item)
+        XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentOutput === item)
         XCTAssertEqual(fixture.requests, 1); XCTAssertTrue(player.error.isEmpty, player.error)
-        for _ in 0..<200 { if item.currentTime().seconds >= 8 { break }; try await Task.sleep(for: .milliseconds(100)) }
-        XCTAssertGreaterThanOrEqual(item.currentTime().seconds, 8, "status=\(item.status.rawValue) failure=\(String(describing: item.error))")
-        XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentItem === item)
+        for _ in 0..<200 { if player.debugOutputPosition >= 8 { break }; try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertGreaterThanOrEqual(player.debugOutputPosition, 8, "\(player.diagnosticSnapshot())")
+        XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentOutput === item)
         XCTAssertTrue(player.error.isEmpty, player.error)
         for _ in 0..<100 {
             if player.diagnosticSnapshot()["progressive_complete"] as? Bool == true { break }
@@ -295,6 +332,6 @@ final class ProgressiveBufferTests: XCTestCase {
         }
         XCTAssertEqual(player.diagnosticSnapshot()["progressive_complete"] as? Bool, true)
         XCTAssertFalse(ArtworkNetworkState.shared.paused)
-        XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentItem === item, "Download completion must not replace the playing item")
+        XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentOutput === item, "Download completion must not replace the playing item")
     }
 }

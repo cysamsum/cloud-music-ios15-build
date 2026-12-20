@@ -21,6 +21,6 @@ final class DiagnosticsTests:XCTestCase {
         XCTAssertEqual(rows.last?["sequence"] as? Int,39)
         XCTAssertLessThan(rows.count,40)
         for file in try FileManager.default.contentsOfDirectory(at:root,includingPropertiesForKeys:[.fileSizeKey]) { XCTAssertLessThanOrEqual(try file.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0,1024) }
-        XCTAssertTrue(RuntimeBuild.label.contains("DIAG-20261220-GROWING"))
+        XCTAssertTrue(RuntimeBuild.label.contains("DIAG-20261221-STK"))
     }
 }

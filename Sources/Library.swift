@@ -324,10 +324,10 @@ struct Library {
         guard !track.streamID.isEmpty else { throw MusicError("音频尚未在服务器准备完成") }
         let requested=bitRate ?? UserDefaults.standard.integer(forKey:"streamBitRate")
 
-        let rate=[64,96,128,192,256,320].contains(requested) ? requested:320
+        let rate=[64,96,128,160,192,256,320].contains(requested) ? requested:320
         // Lossless source formats are decoded/transcoded on the Subsonic server.
         // Track inspection and offline downloads use this same MP3 stream URL.
-        return try server.url("stream", ["id": track.streamID, "format": "mp3", "maxBitRate":String(rate)])
+        return try server.url("stream", ["id": track.streamID, "format": "mp3", "maxBitRate":String(rate), "estimateContentLength":"true"])
     }
 }
 

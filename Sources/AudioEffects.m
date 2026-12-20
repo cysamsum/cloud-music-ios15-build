@@ -24,6 +24,31 @@ void CMSetAudioEffects(BOOL enabled,const float *bands,float gainDB) {
 }
 int CMGetAudioEffectsStatus(void) { return atomic_load(&globalStatus); }
 uint64_t CMGetAudioEffectsFrames(void) { return atomic_load(&processedFrames); }
+void *CMCreateStreamingEffects(double rate,unsigned channels) {
+    TapState *s=calloc(1,sizeof(*s)); if (!s) return NULL;
+    s->identifier=atomic_fetch_add(&currentTap,1)+1;
+    s->dsp=CMEQCreate(rate,channels);
+    atomic_store(&processedFrames,0); atomic_store(&globalStatus,s->dsp?1:-1);
+    return s;
+}
+void CMDestroyStreamingEffects(void *state) {
+    TapState *s=state; if (s) { CMEQDestroy(s->dsp); free(s); }
+}
+void CMProcessStreamingEffects(void *state,void *frames,unsigned count,unsigned channels,unsigned bytes) {
+    TapState *s=state; if (!s || !s->dsp || !frames || (bytes!=2 && bytes!=4)) return;
+    unsigned revision=atomic_load(&globalRevision);
+    if (revision!=s->revision) {
+        float values[10]; for (int i=0;i<10;i++) values[i]=atomic_load(&globalBands[i]);
+        CMEQConfigure(s->dsp,atomic_load(&globalEnabled),values,atomic_load(&globalGain)); s->revision=revision;
+    }
+    if (!CMEQIsBypassed(s->dsp)) for (size_t i=0;i<(size_t)count*channels;i++) {
+        float sample=bytes==2?((int16_t*)frames)[i]/32768.0f:((int32_t*)frames)[i]/2147483648.0;
+        sample=CMEQSample(s->dsp,(unsigned)(i%channels),sample);
+        if (bytes==2) ((int16_t*)frames)[i]=(int16_t)(fmaxf(-1,fminf(0.999969f,sample))*32768);
+        else ((int32_t*)frames)[i]=(int32_t)(fmax(-1,fmin(0.999999999,(double)sample))*2147483648.0);
+    }
+    if (s->identifier==atomic_load(&currentTap)) atomic_fetch_add(&processedFrames,count);
+}
 static void tapInit(MTAudioProcessingTapRef tap, void *client, void **storage) { *storage=client; }
 static void tapFinalize(MTAudioProcessingTapRef tap) {
     TapState *s=MTAudioProcessingTapGetStorage(tap);

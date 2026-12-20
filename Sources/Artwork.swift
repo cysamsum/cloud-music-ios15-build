@@ -93,6 +93,10 @@ private actor ArtworkSlots {
 }
 actor ArtworkStore {
     static let shared=ArtworkStore()
+    #if DEBUG
+    private(set) var debugLoadCount=0
+    private(set) var debugNetworkFetchCount=0
+    #endif
     private let slots=ArtworkSlots()
     private var pending:[String:Task<AlbumArtwork?,Never>]=[:]
     private var pendingIdentity:[String:UUID]=[:]
@@ -131,6 +135,9 @@ actor ArtworkStore {
     }
     func load(_ track:Track,server:Server,online:Bool,force:Bool=false,allowNetwork:Bool=true,playback:Bool=false) async -> AlbumArtwork? {
         #if DEBUG
+        debugLoadCount += 1
+        #endif
+        #if DEBUG
         if IntegrationFixture.enabled { return nil }
         #endif
         let online = online && track.kind == "song"
@@ -150,6 +157,9 @@ actor ArtworkStore {
         if !force, let date=(try? miss.resourceValues(forKeys:[.contentModificationDateKey]))?.contentModificationDate, Date().timeIntervalSince(date)<3600 {
             return online ? await load(track,server:server,online:false,playback:playback) : nil
         }
+        #if DEBUG
+        debugNetworkFetchCount += 1
+        #endif
         let task=Task {
             await slots.enter()
             let result = await ArtworkRequestScope.$playbackKey.withValue(playbackKey) {

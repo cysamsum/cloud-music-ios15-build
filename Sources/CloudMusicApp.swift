@@ -222,6 +222,7 @@ struct TrackRow: View {
 
 struct Artwork: View {
     let track: Track
+    var store=ArtworkStore.shared
     var onlineFallback=false
     var showSource=false
     var revision=0
@@ -241,8 +242,10 @@ struct Artwork: View {
             if displayedKey != key { result = nil; displayedKey = key }
             let force = revision > appliedRevision
             appliedRevision = revision
-            let allowed = !network.paused || (onlineFallback && network.playbackKey == track.key)
-            let loaded=await ArtworkStore.shared.load(track,server:Credentials.load(),online:onlineFallback && autoCover,force:force,allowNetwork:allowed,playback:onlineFallback)
+            // Browsing rows are cache-only, including server covers. Only the
+            // selected track's mini/full player may initiate a cover request.
+            let allowed = onlineFallback && (!network.paused || network.playbackKey == track.key)
+            let loaded=await store.load(track,server:Credentials.load(),online:onlineFallback && autoCover,force:force,allowNetwork:allowed,playback:onlineFallback)
             if !Task.isCancelled, let loaded { result=loaded }
         }
     }
@@ -420,7 +423,7 @@ struct SettingsView: View {
             }
             Section("服务器转码 · MP3") {
                 Picker("最高码率",selection:$streamBitRate) {
-                    ForEach([64,96,128,192,256,320],id:\.self) { value in Text("\(value) kbps").tag(value) }
+                    ForEach([64,96,128,160,192,256,320],id:\.self) { value in Text("\(value) kbps").tag(value) }
                 }
                 Text("歌曲和播客统一请求服务器转为 MP3，FLAC、APE 等无需在 iPhone 上直接解码。转码器由 Subsonic 服务器提供。直播电台使用服务器保存的直播地址。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -447,6 +450,10 @@ struct SettingsView: View {
                 Text("新应用与旧云音乐独立，需重新填写服务器。凭据保存在本机钥匙串。")
             }
             Section("播放诊断") { NavigationLink("版本核对、播放日志与捷径动作") { DiagnosticsView() } }
+            Section("开源组件") {
+                Link("StreamingKit",destination:URL(string:"https://github.com/tumtumtum/StreamingKit")!)
+                Text("This product includes software developed by Thong Nguyen (tumtumtum@gmail.com)").font(.caption)
+            }
             Section("关于") { Text(RuntimeBuild.label + "\nSubsonic / OpenSubsonic 音乐播放器") }
         }.navigationTitle("设置").task(id: player.cacheRevision) { usage = await AudioCache.shared.usage() }
     }

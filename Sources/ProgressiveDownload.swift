@@ -2,7 +2,7 @@ import Foundation
 import AVFoundation
 
 enum ProgressivePolicy {
-    static func bytesPerSecond(bitRateKbps: Int) -> Double { Double([64,96,128,192,256,320].contains(bitRateKbps) ? bitRateKbps : 128) * 125 }
+    static func bytesPerSecond(bitRateKbps: Int) -> Double { Double([64,96,128,160,192,256,320].contains(bitRateKbps) ? bitRateKbps : 128) * 125 }
     static func preRollBytes(expectedDuration: Double, bitRateKbps: Int) -> Int64 {
         let seconds = min(12, max(4, expectedDuration.isFinite && expectedDuration > 0 ? expectedDuration : 12))
         return Int64(min(max(seconds * bytesPerSecond(bitRateKbps: bitRateKbps), 65_536), 4_194_304))
@@ -33,6 +33,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
     let preRollBytes: Int64
     private let work = DispatchQueue(label: "app.cloudmusic.progressive.download")
     private let server: GrowingAudioServer
+    let streamingSource: CMGrowingAudioSource
     private let idleTimeout: Double
     private let totalTimeout: Double
     private let skipValidation: Bool
@@ -91,6 +92,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         let root = directory ?? SongBuffer.shared.root
         fileURL = root.appendingPathComponent(UUID().uuidString + ".mp3")
         server = GrowingAudioServer(fileURL: fileURL)
+        streamingSource = CMGrowingAudioSource(fileURL:fileURL,duration:expectedDuration)
         super.init()
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -182,6 +184,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
     }
     private func publish(complete: Bool = false, error: Error? = nil) {
         server.update(bytes: bytes, length: length, mime: mime, complete: complete, error: error)
+        streamingSource.updateAvailable(bytes,length:length ?? -1,complete:complete,failed:error != nil)
     }
     private func firePreRoll() {
         guard !preRollFired else { return }; preRollFired = true

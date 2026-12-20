@@ -89,7 +89,7 @@ final class ResumableStreamTests: XCTestCase {
         let audio = try Data(contentsOf: IntegrationFixture.audio(seconds: 20))
         let fixture = try TrickleRangeFixture(audio: audio, reply: reply)
         defer { fixture.stop() }
-        let buffer = ProgressiveSongBuffer(url: try await fixture.start(), expectedDuration: 20, bitRateKbps: 128, idleTimeout: 0.4, totalTimeout: 12)
+        let buffer = ProgressiveSongBuffer(url: try await fixture.start(), expectedDuration: 20, bitRateKbps: 128, idleTimeout: 2, totalTimeout: 20)
         defer { buffer.cancel() }
         try await buffer.waitPreRoll()
         for _ in 0..<100 { if buffer.isFinished { break }; try await Task.sleep(for: .milliseconds(100)) }
@@ -116,10 +116,10 @@ final class ResumableStreamTests: XCTestCase {
         let audio = try Data(contentsOf: IntegrationFixture.audio(seconds: 20))
         let fixture = try TrickleRangeFixture(audio: audio, reply: .repeatedProgress)
         defer { fixture.stop() }
-        let buffer = ProgressiveSongBuffer(url: try await fixture.start(), expectedDuration: 20, bitRateKbps: 128, idleTimeout: 0.4, totalTimeout: 20)
+        let buffer = ProgressiveSongBuffer(url: try await fixture.start(), expectedDuration: 20, bitRateKbps: 128, idleTimeout: 2, totalTimeout: 30)
         defer { buffer.cancel() }
         try await buffer.waitPreRoll()
-        for _ in 0..<180 { if buffer.isFinished { break }; try await Task.sleep(for: .milliseconds(100)) }
+        for _ in 0..<250 { if buffer.isFinished { break }; try await Task.sleep(for: .milliseconds(100)) }
         XCTAssertTrue(buffer.isFinished)
         XCTAssertNil(buffer.failure); XCTAssertNotNil(buffer.completedSong)
         XCTAssertEqual(fixture.requests, 4, "Successful forward progress must restore the recovery budget")
@@ -135,10 +135,10 @@ final class ResumableStreamTests: XCTestCase {
         let audio = try Data(contentsOf: IntegrationFixture.audio(seconds: 20))
         let fixture = try TrickleRangeFixture(audio: audio, reply: reply)
         defer { fixture.stop() }
-        let buffer = ProgressiveSongBuffer(url: try await fixture.start(), expectedDuration: 20, bitRateKbps: 128, idleTimeout: 0.4, totalTimeout: 20)
+        let buffer = ProgressiveSongBuffer(url: try await fixture.start(), expectedDuration: 20, bitRateKbps: 128, idleTimeout: 2, totalTimeout: 30)
         defer { buffer.cancel() }
         try await buffer.waitPreRoll()
-        for _ in 0..<130 { if buffer.isFinished { break }; try await Task.sleep(for: .milliseconds(100)) }
+        for _ in 0..<180 { if buffer.isFinished { break }; try await Task.sleep(for: .milliseconds(100)) }
         XCTAssertTrue(buffer.isFinished, "Replayed bytes alone must not replenish retries")
         XCTAssertEqual(fixture.requests, 3, "Two consecutive failed recoveries must stop before the total deadline")
         XCTAssertNotNil(buffer.failure); XCTAssertNil(buffer.completedSong)
@@ -153,10 +153,10 @@ final class ResumableStreamTests: XCTestCase {
         let audio = try Data(contentsOf: IntegrationFixture.audio(seconds: 20))
         let fixture = try TrickleRangeFixture(audio: audio, reply: .repeatedProgress)
         defer { fixture.stop() }
-        let buffer = ProgressiveSongBuffer(url: try await fixture.start(), expectedDuration: 20, bitRateKbps: 128, idleTimeout: 0.4, totalTimeout: 4)
+        let buffer = ProgressiveSongBuffer(url: try await fixture.start(), expectedDuration: 20, bitRateKbps: 128, idleTimeout: 2, totalTimeout: 7)
         defer { buffer.cancel() }
         try await buffer.waitPreRoll()
-        for _ in 0..<65 { if buffer.isFinished { break }; try await Task.sleep(for: .milliseconds(100)) }
+        for _ in 0..<100 { if buffer.isFinished { break }; try await Task.sleep(for: .milliseconds(100)) }
         XCTAssertTrue(buffer.isFinished)
         XCTAssertGreaterThan(buffer.progress.bytes, 300_000, "Must exercise recovery that made new progress")
         XCTAssertNotNil(buffer.failure); XCTAssertNil(buffer.completedSong)

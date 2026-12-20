@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+import SwiftUI
 @testable import CloudMusicAI
 
 private final class CoverProtocol:URLProtocol {
@@ -22,6 +23,39 @@ private final class CoverProtocol:URLProtocol {
 }
 
 final class ArtworkTests:XCTestCase {
+    @MainActor func testBrowsingRowsDoNotStartCoverRequestsButSelectedPlaybackDoes() async throws {
+        CoverProtocol.requests=[]
+        CoverProtocol.image=UIGraphicsImageRenderer(size:CGSize(width:4,height:4)).image { context in
+            UIColor.green.setFill(); context.fill(CGRect(x:0,y:0,width:4,height:4))
+        }.jpegData(compressionQuality:0.8)!
+        let config=URLSessionConfiguration.ephemeral; config.protocolClasses=[CoverProtocol.self]
+        let session=URLSession(configuration:config)
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store=ArtworkStore(directory:root,session:session)
+        let network=ArtworkNetworkState.shared, paused=network.paused, key=network.playbackKey
+        network.paused=false; network.playbackKey=nil
+        let oldCover=UserDefaults.standard.object(forKey:"autoAlbumCover")
+        UserDefaults.standard.set(true,forKey:"autoAlbumCover")
+        let scene=try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window=UIWindow(windowScene:scene)
+        defer {
+            window.isHidden=true; window.rootViewController=nil
+            network.paused=paused; network.playbackKey=key
+            if let oldCover { UserDefaults.standard.set(oldCover,forKey:"autoAlbumCover") } else { UserDefaults.standard.removeObject(forKey:"autoAlbumCover") }
+            session.invalidateAndCancel(); try? FileManager.default.removeItem(at:root)
+        }
+        let rows=(0..<12).map { Track(["id":"row-\($0)","title":"吻别","artist":"张学友","coverArt":"server-\($0)"]) }
+        window.rootViewController=UIHostingController(rootView:VStack { ForEach(rows,id:\.key) { Artwork(track:$0,store:store).frame(width:24,height:24) } })
+        window.makeKeyAndVisible()
+        for _ in 0..<30 { if await store.debugLoadCount>=12 { break }; try await Task.sleep(for:.milliseconds(100)) }
+        let loads=await store.debugLoadCount, fetches=await store.debugNetworkFetchCount
+        XCTAssertGreaterThanOrEqual(loads,12,"Rows must actually appear and execute their loading tasks")
+        XCTAssertEqual(fetches,0,"Even server-provided covers must stay cache-only while browsing")
+        XCTAssertTrue(CoverProtocol.requests.isEmpty)
+        window.rootViewController=UIHostingController(rootView:Artwork(track:rows[0],store:store,onlineFallback:true).frame(width:100,height:100))
+        for _ in 0..<30 { if !CoverProtocol.requests.isEmpty { break }; try await Task.sleep(for:.milliseconds(100)) }
+        XCTAssertFalse(CoverProtocol.requests.isEmpty,"Selecting playback must allow the current cover to load")
+    }
     func testOnlyThePlayingCoverCanUseABufferedPlaybackWindow() async throws {
         let renderer = UIGraphicsImageRenderer(size:CGSize(width:4,height:4))
         CoverProtocol.image = try XCTUnwrap(renderer.image { context in UIColor.blue.setFill(); context.fill(CGRect(x:0,y:0,width:4,height:4)) }.jpegData(compressionQuality:0.8))

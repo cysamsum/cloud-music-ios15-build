@@ -88,6 +88,7 @@ final class ServerRoutingTests:XCTestCase {
         let query=URLComponents(url:source.url,resolvingAgainstBaseURL:false)?.queryItems
         XCTAssertEqual(query?.first { $0.name=="id" }?.value,"song-42")
         XCTAssertEqual(query?.first { $0.name=="format" }?.value,"mp3")
+        XCTAssertEqual(query?.first { $0.name=="estimateContentLength" }?.value,"true")
         XCTAssertEqual(Array(hosts.prefix(2)),["primary.example.org","backup1.example.org"])
     }
     @MainActor func testNativePlayerRestoresPositionAfterItemBecomesReady() async throws {
