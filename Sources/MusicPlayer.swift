@@ -743,6 +743,7 @@ enum PlaybackClock {
         fields["playing_from_progressive"] = playingFromProgressive
         fields["progressive_complete"] = progressive?.completedSong != nil
         fields["download_idle_seconds"] = progressive?.progress.idle ?? 0
+        fields["download_useful_idle_seconds"] = progressive?.usefulIdle ?? 0
         fields["waiting_reason"] = player.reasonForWaitingToPlay?.rawValue ?? ""
         fields["buffered_ahead"] = item.map { progressiveBufferedAhead($0) } ?? 0
         fields["source_mode"] = playingFromProgressive ? "growing_http_buffer" : fields["source_mode"]

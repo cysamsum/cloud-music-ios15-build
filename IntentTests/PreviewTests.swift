@@ -25,7 +25,7 @@ final class PreviewTests:XCTestCase {
         let app = XCUIApplication(); app.launchArguments = ["--integration-tests"]; app.launch()
         app.tabBars.buttons["更多"].tap(); app.buttons["播放诊断与日志"].tap()
         XCTAssertTrue(app.staticTexts["diagnostics.version"].waitForExistence(timeout:10))
-        XCTAssertTrue(app.staticTexts["diagnostics.version"].label.contains("1.2.8"))
+        XCTAssertTrue(app.staticTexts["diagnostics.version"].label.contains("1.2.9"))
         XCTAssertTrue(app.staticTexts["diagnostics.version"].label.contains("DIAG-20261220-GROWING"))
         let export = app.buttons["diagnostics.export"]
         for _ in 0..<5 { if export.exists && export.isHittable { break }; app.swipeUp() }

@@ -52,8 +52,12 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
     private var validator: String?
     private var replayOffset: Int64 = 0
     private var resumingRange = false
+    private var resumeStart: Int64 = 0
     private var retries = 0
     private var lastProgress = ProcessInfo.processInfo.systemUptime
+    private var lastUsefulProgress = ProcessInfo.processInfo.systemUptime
+    private var requestBytes: Int64 = 0
+    private var usefulRequestBytes: Int64 = 0
     private var startedAt = ProcessInfo.processInfo.systemUptime
     private var lastReport: Int64 = 0
     private var lastSpaceCheck: Int64 = -1
@@ -75,6 +79,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
     var failure: Error? { work.sync { error } }
     var isFinished: Bool { work.sync { terminal } }
     var progress: (bytes: Int64, idle: Double) { work.sync { (bytes, ProcessInfo.processInfo.systemUptime-lastProgress) } }
+    var usefulIdle: Double { work.sync { ProcessInfo.processInfo.systemUptime-lastUsefulProgress } }
 
     init(url: URL, expectedDuration: Double, bitRateKbps: Int, directory: URL? = nil,
          idleTimeout: Double = 90, totalTimeout: Double = 1800, skipValidation: Bool = false) {
@@ -112,10 +117,15 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
             guard let self, !self.terminal else { return }
             let now = ProcessInfo.processInfo.systemUptime
             if now-self.startedAt >= self.totalTimeout { self.fail(URLError(.timedOut)); return }
-            if now-self.lastProgress >= self.idleTimeout, let task = self.task, self.watchdogTimedOutTask == nil {
+            // A tiny trickle must not keep a practically dead transfer alive.
+            // Known-length media can retry with a checked overlapping range;
+            // unknown transcodes retain the longer budget for prefix replay.
+            let budget = self.length == nil ? self.idleTimeout : min(20, self.idleTimeout)
+            if now-self.lastUsefulProgress >= budget, let task = self.task, self.watchdogTimedOutTask == nil {
                 // Route the watchdog through the same bounded reconnect path as
                 // URLSession timeouts. Failing here used to bypass both retries.
                 self.watchdogTimedOutTask = task.taskIdentifier
+                PlaybackDiagnostics.shared.record("progressive_no_useful_progress", ["buffer_id":self.bufferID,"bytes":self.bytes,"useful_idle":now-self.lastUsefulProgress,"budget":budget])
                 task.cancel()
             }
         }
@@ -124,13 +134,18 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
     private func requestDownload() {
         // The backoff is not time spent waiting for bytes on this connection.
         lastProgress = ProcessInfo.processInfo.systemUptime
+        lastUsefulProgress = lastProgress; requestBytes = 0; usefulRequestBytes = 0
         var request = URLRequest(url: streamURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: idleTimeout)
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-        resumingRange = bytes > 0 && validator != nil && length != nil
+        resumingRange = bytes > 0 && length != nil
+        // Some Subsonic servers omit a strong ETag. Compare a 64 KiB overlap
+        // before appending, in addition to checking the real Content-Range and
+        // total length. Never range-seek an unknown-length transcode.
+        resumeStart = resumingRange ? max(0, bytes - 65_536) : 0
         replayOffset = 0
         if resumingRange {
-            request.setValue("bytes=\(bytes)-", forHTTPHeaderField: "Range")
-            request.setValue(validator, forHTTPHeaderField: "If-Range")
+            request.setValue("bytes=\(resumeStart)-", forHTTPHeaderField: "Range")
+            if let validator { request.setValue(validator, forHTTPHeaderField: "If-Range") }
         }
         task = session.dataTask(with: request); task?.resume()
     }
@@ -213,31 +228,42 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard !terminal, let http = response as? HTTPURLResponse else { completionHandler(.cancel); fail(URLError(.badServerResponse)); return }
-        if resumingRange {
+        if resumingRange, http.statusCode == 206 {
             let range = http.value(forHTTPHeaderField: "Content-Range") ?? ""
             let parts = range.replacingOccurrences(of: "bytes ", with: "").split(separator: "/")
             let offset = parts.first?.split(separator: "-").first.flatMap { Int64($0) }
             let total = parts.count == 2 ? Int64(parts[1]) : nil
-            guard http.statusCode == 206, offset == bytes, total == length,
-                  http.value(forHTTPHeaderField: "ETag") == validator else {
+            let end = parts.first?.split(separator: "-").last.flatMap { Int64($0) }
+            guard offset == resumeStart, total == length, end == (length ?? 0) - 1,
+                  http.expectedContentLength == -1 || http.expectedContentLength == (length ?? 0) - resumeStart,
+                  validator == nil || http.value(forHTTPHeaderField: "ETag") == validator else {
                 completionHandler(.cancel); fail(MusicError("服务器不支持安全续传，请点击播放重试")); return
             }
-            replayOffset = bytes
+            replayOffset = resumeStart
         } else {
+            // A server may ignore Range and return 200. In that case compare
+            // the entire existing prefix, rather than appending from byte zero.
             guard http.statusCode == 200 else { completionHandler(.cancel); fail(ServerHTTPError(status: http.statusCode)); return }
             let newLength = http.expectedContentLength > 0 ? http.expectedContentLength : nil
             if bytes > 0, let length, let newLength, length != newLength {
                 completionHandler(.cancel); fail(MusicError("重连后的歌曲内容已变化，请重试")); return
             }
+            if bytes > 0, let validator, http.value(forHTTPHeaderField: "ETag") != validator {
+                completionHandler(.cancel); fail(MusicError("重连后的歌曲内容已变化，请重试")); return
+            }
+            if resumingRange, newLength != length {
+                completionHandler(.cancel); fail(URLError(.badServerResponse)); return
+            }
             length = newLength
             let etag = http.value(forHTTPHeaderField: "ETag")
-            validator = etag?.hasPrefix("\"") == true ? etag : nil
+            if bytes == 0 { validator = etag?.hasPrefix("\"") == true ? etag : nil }
+            replayOffset = 0
         }
         guard length == nil || length! <= Self.fileLimit else {
             completionHandler(.cancel); fail(MusicError("歌曲超过 64 MB 临时缓冲上限，请降低转码码率")); return
         }
         mime = http.mimeType?.hasPrefix("audio/") == true ? http.mimeType! : "audio/mpeg"
-        PlaybackDiagnostics.shared.record("progressive_http_response", ["buffer_id": bufferID,"http_status":http.statusCode,"expected_bytes":length ?? -1,"retry":retries,"verified_range_available":validator != nil && length != nil])
+        PlaybackDiagnostics.shared.record("progressive_http_response", ["buffer_id": bufferID,"http_status":http.statusCode,"expected_bytes":length ?? -1,"retry":retries,"verified_range_available":validator != nil && length != nil,"requested_offset":resumeStart,"etag_present":http.value(forHTTPHeaderField:"ETag") != nil,"range_advertised":http.value(forHTTPHeaderField:"Accept-Ranges") == "bytes"])
         publish(); completionHandler(.allow)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -245,14 +271,18 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         do {
             lastProgress = ProcessInfo.processInfo.systemUptime
             var payload = data
-            // An unknown-length transcode cannot be byte-resumed safely. On retry,
-            // compare the existing prefix exactly before appending any new bytes.
+            // Check the requested overlap, or the full prefix if the server
+            // ignored Range / the original length was unknown.
             if replayOffset < bytes {
                 let count = Int(min(Int64(payload.count), bytes-replayOffset))
                 let reader = try FileHandle(forReadingFrom: fileURL); defer { try? reader.close() }
                 try reader.seek(toOffset: UInt64(replayOffset))
                 guard try reader.read(upToCount: count) == Data(payload.prefix(count)) else { throw MusicError("重连后的转码内容不同，已暂停以避免重复播放") }
                 replayOffset += Int64(count); payload = Data(payload.dropFirst(count))
+            }
+            requestBytes += Int64(data.count)
+            if requestBytes-usefulRequestBytes >= 16_384 {
+                usefulRequestBytes = requestBytes; lastUsefulProgress = lastProgress
             }
             guard !payload.isEmpty else { return }
             guard bytes + Int64(payload.count) <= Self.fileLimit else { throw MusicError("歌曲超过 64 MB 临时缓冲上限") }
@@ -282,7 +312,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         if let error = failure {
             if ServerRetry.allowed(error), retries < 2 {
                 retries += 1; lastProgress = ProcessInfo.processInfo.systemUptime
-                PlaybackDiagnostics.shared.record("progressive_reconnect", ["buffer_id":bufferID,"bytes":bytes,"attempt":retries,"verified_range":validator != nil && length != nil])
+                PlaybackDiagnostics.shared.record("progressive_reconnect", ["buffer_id":bufferID,"bytes":bytes,"attempt":retries,"verified_range":validator != nil && length != nil,"overlap_range":length != nil && bytes > 0])
                 work.asyncAfter(deadline: .now() + Double(retries * 2)) { [weak self] in
                     guard let self, !self.terminal else { return }; self.requestDownload()
                 }
