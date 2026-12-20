@@ -3,7 +3,7 @@ import Network
 @testable import CloudMusicAI
 
 private final class TrickleRangeFixture: @unchecked Sendable {
-    enum Reply { case range, ignored, wrongTotal, changedOverlap }
+    enum Reply { case range, ignored, wrongTotal, changedOverlap, repeatedProgress, overlapOnly, ignoredPrefixOnly }
     private let listener: NWListener
     private let work = DispatchQueue(label: "cloudmusic.test.range-recovery")
     private let audio: Data
@@ -21,7 +21,8 @@ private final class TrickleRangeFixture: @unchecked Sendable {
         listener.newConnectionHandler = { [weak self] connection in
             guard let self else { return }
             self.count += 1; self.connections.append(connection)
-            let first = self.count == 1
+            let requestNumber = self.count
+            let first = requestNumber == 1
             connection.start(queue: self.work)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { data,_,_,_ in
                 let text = String(decoding: data ?? Data(), as: UTF8.self)
@@ -44,12 +45,23 @@ private final class TrickleRangeFixture: @unchecked Sendable {
                 let range = text.components(separatedBy: "\r\n").first { $0.lowercased().hasPrefix("range:") }
                 let start = range?.components(separatedBy: "bytes=").last?.split(separator: "-").first.flatMap { Int64($0) } ?? 0
                 self.offsets.append(start)
-                let ignored = self.reply == .ignored
+                let ignored = self.reply == .ignored || self.reply == .ignoredPrefixOnly
                 var body = ignored ? self.audio : Data(self.audio.dropFirst(Int(start)))
                 if self.reply == .changedOverlap { body[body.startIndex] ^= 1 }
                 let total = self.audio.count + (self.reply == .wrongTotal ? 1 : 0)
                 let framing = ignored ? "200 OK\r\n" : "206 Partial Content\r\nContent-Range: bytes \(start)-\(self.audio.count-1)/\(total)\r\n"
                 let header = "HTTP/1.1 \(framing)Content-Type: audio/wav\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                // Keep the declared response open but stop supplying audio.
+                // A retry may replay bytes without making any new progress.
+                let partialCount: Int?
+                if self.reply == .repeatedProgress && requestNumber < 4 { partialCount = 65_536 + 96_000 }
+                else if self.reply == .overlapOnly { partialCount = 65_536 }
+                else if self.reply == .ignoredPrefixOnly { partialCount = Int(start) + 65_536 }
+                else { partialCount = nil }
+                if let partialCount {
+                    connection.send(content: Data(header.utf8) + body.prefix(partialCount), completion: .contentProcessed { _ in })
+                    return
+                }
                 connection.send(content: Data(header.utf8) + body, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
                     self.work.asyncAfter(deadline: .now() + 0.1) { connection.cancel() }
                 })
@@ -99,4 +111,55 @@ final class ResumableStreamTests: XCTestCase {
     func testIgnoredRangeFallsBackToComparingWholePrefix() async throws { try await recover(.ignored, shouldSucceed: true) }
     func testChangedOverlapIsRejectedBeforeAppending() async throws { try await recover(.changedOverlap, shouldSucceed: false) }
     func testWrongRangeTotalIsRejectedBeforeAppending() async throws { try await recover(.wrongTotal, shouldSucceed: false) }
+
+    func testThreeSeparatedOutagesRecoverAndFinishWithoutDiscardingDownloadedAudio() async throws {
+        let audio = try Data(contentsOf: IntegrationFixture.audio(seconds: 20))
+        let fixture = try TrickleRangeFixture(audio: audio, reply: .repeatedProgress)
+        defer { fixture.stop() }
+        let buffer = ProgressiveSongBuffer(url: try await fixture.start(), expectedDuration: 20, bitRateKbps: 128, idleTimeout: 0.4, totalTimeout: 20)
+        defer { buffer.cancel() }
+        try await buffer.waitPreRoll()
+        for _ in 0..<180 { if buffer.isFinished { break }; try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertTrue(buffer.isFinished)
+        XCTAssertNil(buffer.failure); XCTAssertNotNil(buffer.completedSong)
+        XCTAssertEqual(fixture.requests, 4, "Successful forward progress must restore the recovery budget")
+        XCTAssertEqual(fixture.ranges.count, 3)
+        if fixture.ranges.count == 3 {
+            XCTAssertEqual(fixture.ranges[1]-fixture.ranges[0], 96_000)
+            XCTAssertEqual(fixture.ranges[2]-fixture.ranges[1], 96_000)
+        }
+        XCTAssertEqual(try Data(contentsOf: buffer.fileURL), audio, "All previously downloaded bytes must be retained exactly")
+    }
+
+    private func rejectReplayOnly(_ reply: TrickleRangeFixture.Reply) async throws {
+        let audio = try Data(contentsOf: IntegrationFixture.audio(seconds: 20))
+        let fixture = try TrickleRangeFixture(audio: audio, reply: reply)
+        defer { fixture.stop() }
+        let buffer = ProgressiveSongBuffer(url: try await fixture.start(), expectedDuration: 20, bitRateKbps: 128, idleTimeout: 0.4, totalTimeout: 20)
+        defer { buffer.cancel() }
+        try await buffer.waitPreRoll()
+        for _ in 0..<130 { if buffer.isFinished { break }; try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertTrue(buffer.isFinished, "Replayed bytes alone must not replenish retries")
+        XCTAssertEqual(fixture.requests, 3, "Two consecutive failed recoveries must stop before the total deadline")
+        XCTAssertNotNil(buffer.failure); XCTAssertNil(buffer.completedSong)
+        XCTAssertLessThan(buffer.progress.bytes, 241_000)
+        XCTAssertEqual(try Data(contentsOf: buffer.fileURL), Data(audio.prefix(Int(buffer.progress.bytes))))
+    }
+
+    func testReplayedOverlapCannotRestoreTheRetryBudget() async throws { try await rejectReplayOnly(.overlapOnly) }
+    func testIgnoredRangePrefixCannotRestoreTheRetryBudget() async throws { try await rejectReplayOnly(.ignoredPrefixOnly) }
+
+    func testTotalDeadlineStillAppliesAfterRecoveryMakesNewProgress() async throws {
+        let audio = try Data(contentsOf: IntegrationFixture.audio(seconds: 20))
+        let fixture = try TrickleRangeFixture(audio: audio, reply: .repeatedProgress)
+        defer { fixture.stop() }
+        let buffer = ProgressiveSongBuffer(url: try await fixture.start(), expectedDuration: 20, bitRateKbps: 128, idleTimeout: 0.4, totalTimeout: 4)
+        defer { buffer.cancel() }
+        try await buffer.waitPreRoll()
+        for _ in 0..<65 { if buffer.isFinished { break }; try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertTrue(buffer.isFinished)
+        XCTAssertGreaterThan(buffer.progress.bytes, 300_000, "Must exercise recovery that made new progress")
+        XCTAssertNotNil(buffer.failure); XCTAssertNil(buffer.completedSong)
+        XCTAssertEqual(fixture.requests, 2, "Forward progress must not restart the total deadline")
+    }
 }

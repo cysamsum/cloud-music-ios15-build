@@ -54,6 +54,8 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
     private var resumingRange = false
     private var resumeStart: Int64 = 0
     private var retries = 0
+    private var reconnects = 0
+    private var requestStartBytes: Int64 = 0
     private var lastProgress = ProcessInfo.processInfo.systemUptime
     private var lastUsefulProgress = ProcessInfo.processInfo.systemUptime
     private var requestBytes: Int64 = 0
@@ -135,6 +137,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         // The backoff is not time spent waiting for bytes on this connection.
         lastProgress = ProcessInfo.processInfo.systemUptime
         lastUsefulProgress = lastProgress; requestBytes = 0; usefulRequestBytes = 0
+        requestStartBytes = bytes
         var request = URLRequest(url: streamURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: idleTimeout)
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         resumingRange = bytes > 0 && length != nil
@@ -263,7 +266,7 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
             completionHandler(.cancel); fail(MusicError("歌曲超过 64 MB 临时缓冲上限，请降低转码码率")); return
         }
         mime = http.mimeType?.hasPrefix("audio/") == true ? http.mimeType! : "audio/mpeg"
-        PlaybackDiagnostics.shared.record("progressive_http_response", ["buffer_id": bufferID,"http_status":http.statusCode,"expected_bytes":length ?? -1,"retry":retries,"verified_range_available":validator != nil && length != nil,"requested_offset":resumeStart,"etag_present":http.value(forHTTPHeaderField:"ETag") != nil,"range_advertised":http.value(forHTTPHeaderField:"Accept-Ranges") == "bytes"])
+        PlaybackDiagnostics.shared.record("progressive_http_response", ["buffer_id": bufferID,"http_status":http.statusCode,"expected_bytes":length ?? -1,"retry":retries,"reconnects":reconnects,"verified_range_available":validator != nil && length != nil,"requested_offset":resumeStart,"etag_present":http.value(forHTTPHeaderField:"ETag") != nil,"range_advertised":http.value(forHTTPHeaderField:"Accept-Ranges") == "bytes"])
         publish(); completionHandler(.allow)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
@@ -295,6 +298,13 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
             try file.write(contentsOf: payload)
             bytes += Int64(payload.count); replayOffset = bytes
             if let length, bytes > length { throw URLError(.badServerResponse) }
+            // Bound consecutive failed recoveries, not all outages in a song.
+            // Only new, written audio restores the budget: replaying an overlap
+            // or an ignored Range prefix must not make a dead transfer retry forever.
+            if retries > 0, bytes-requestStartBytes >= 65_536 {
+                PlaybackDiagnostics.shared.record("progressive_recovery_progress", ["buffer_id":bufferID,"bytes":bytes,"new_bytes":bytes-requestStartBytes,"previous_retry":retries,"reconnects":reconnects])
+                retries = 0
+            }
             publish()
             if bytes >= preRollBytes { firePreRoll() }
             if bytes-lastReport >= 524_288 {
@@ -311,8 +321,8 @@ final class ProgressiveSongBuffer: NSObject, URLSessionDataDelegate, @unchecked 
         watchdogTimedOutTask = nil; self.task = nil
         if let error = failure {
             if ServerRetry.allowed(error), retries < 2 {
-                retries += 1; lastProgress = ProcessInfo.processInfo.systemUptime
-                PlaybackDiagnostics.shared.record("progressive_reconnect", ["buffer_id":bufferID,"bytes":bytes,"attempt":retries,"verified_range":validator != nil && length != nil,"overlap_range":length != nil && bytes > 0])
+                retries += 1; reconnects += 1; lastProgress = ProcessInfo.processInfo.systemUptime
+                PlaybackDiagnostics.shared.record("progressive_reconnect", ["buffer_id":bufferID,"bytes":bytes,"attempt":retries,"reconnects":reconnects,"verified_range":validator != nil && length != nil,"overlap_range":length != nil && bytes > 0])
                 work.asyncAfter(deadline: .now() + Double(retries * 2)) { [weak self] in
                     guard let self, !self.terminal else { return }; self.requestDownload()
                 }
