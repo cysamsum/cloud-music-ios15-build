@@ -43,7 +43,7 @@ struct Server: Codable, Equatable {
 enum Credentials {
     private static let service = "app.cloudmusic.siri.server"
     static func load() -> Server {
-        loadConfiguration().primary
+        loadConfiguration().preferredServer
     }
     static func loadConfiguration() -> ServerConfiguration {
         var item: CFTypeRef?
@@ -54,7 +54,7 @@ enum Credentials {
         return value
     }
     static func save(_ server: Server) throws {
-        var value = loadConfiguration(); value.primary = server; try save(value)
+        var value = loadConfiguration(); value.primary = server; value.preferredIndex = 0; try save(value)
     }
     static func save(_ configuration: ServerConfiguration) throws {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: "server"]
@@ -142,9 +142,9 @@ struct Library {
     var mutationOverride: ((String,[String:String],[URLQueryItem]) async throws -> [String:Any])?
     init(server: Server, request: @escaping (String, [String:String]) async throws -> [String:Any]) { self.server=server; requestOverride=request }
     #endif
-    init() { let value = Credentials.loadConfiguration(); server = value.primary; routeConfiguration = value }
+    init() { let value = Credentials.loadConfiguration(); server = value.preferredServer; routeConfiguration = value }
     init(server: Server) { self.server = server }
-    init(configuration: ServerConfiguration) { server = configuration.primary; routeConfiguration = configuration }
+    init(configuration: ServerConfiguration) { server = configuration.preferredServer; routeConfiguration = configuration }
     func api(_ method: String, _ params: [String: String] = [:]) async throws -> [String: Any] {
         #if DEBUG
         if let requestOverride { return try await requestOverride(method,params) }

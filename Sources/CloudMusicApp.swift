@@ -389,38 +389,28 @@ struct SettingsView: View {
     @State private var configuration = Credentials.loadConfiguration()
     @ObservedObject private var connection = ServerConnectionStatus.shared
     @State private var status = ""
-    @State private var busy = false
+    @State private var connectingIndex: Int?
     @State private var usage: Int64 = 0
     @AppStorage("cacheMB") private var cacheMB = 512
     @AppStorage("autoAlbumCover") private var autoCover=true
     @AppStorage("streamBitRate") private var streamBitRate=320
     var body: some View {
         Form {
-            Section("音乐服务器 · 同一曲库的三个入口") {
-                TextField("主服务器地址", text: $configuration.primary.address).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("server.primary")
-                TextField("备用服务器 1 地址（可留空）", text: $configuration.backup1).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("server.backup1")
-                TextField("备用服务器 2 地址（可留空）", text: $configuration.backup2).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("server.backup2")
+            Section("音乐服务器 · 三个入口") {
                 TextField("用户名（三个入口共用）", text: $configuration.primary.username).textInputAutocapitalization(.never).autocorrectionDisabled()
                 SecureField("密码（三个入口共用）", text: $configuration.primary.password)
+                TextField("主服务器地址", text: $configuration.primary.address).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("server.primary")
+                connectionButton(0)
+                TextField("备用服务器 1 地址（可留空）", text: $configuration.backup1).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("server.backup1")
+                connectionButton(1)
+                TextField("备用服务器 2 地址（可留空）", text: $configuration.backup2).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL).accessibilityIdentifier("server.backup2")
+                connectionButton(2)
                 Toggle("自动切换到备用服务器",isOn:$configuration.automaticFailover).accessibilityIdentifier("server.failover")
-                Text("连接失败时按顺序尝试备用入口；歌曲从原进度续播，电台恢复直播。三个地址须指向同一曲库。修改后点保存生效。")
+                Text("点击各入口下方的“保存并连接”可切换服务器，选择会保留到下次启动。各入口共用账号；自动切换仅适用于同一曲库的多个入口。")
                     .font(.caption).foregroundStyle(.secondary)
                 Label("当前连接：\(connection.name)",systemImage:"network")
-                Button(busy ? "正在连接…" : "保存并连接") {
-                    busy = true
-                    Task {
-                        defer { busy = false }
-                        do {
-                            configuration = try configuration.normalized()
-                            MusicPlayer.shared.stop(); try Credentials.save(configuration)
-                            status = "设置已保存，正在测试连接…"
-                            _ = try await Library(configuration:configuration).api("ping")
-                            status = "已连接：\(connection.name)"; onChange()
-                        } catch { status = "\(error.localizedDescription)；已保存的配置可稍后重试" }
-                    }
-                }.disabled(busy)
                 if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
-            }
+            }.disabled(connectingIndex != nil)
             Section("服务器转码 · MP3") {
                 Picker("最高码率",selection:$streamBitRate) {
                     ForEach([64,96,128,160,192,256,320],id:\.self) { value in Text("\(value) kbps").tag(value) }
@@ -456,5 +446,26 @@ struct SettingsView: View {
             }
             Section("关于") { Text(RuntimeBuild.label + "\nSubsonic / OpenSubsonic 音乐播放器") }
         }.navigationTitle("设置").task(id: player.cacheRevision) { usage = await AudioCache.shared.usage() }
+    }
+    private func connectionButton(_ index: Int) -> some View {
+        Button(connectingIndex == index ? "正在连接…" : "保存并连接") {
+            var selected = configuration; selected.preferredIndex = index
+            connectingIndex = index; status = "正在测试\(ServerConfiguration.name(index))…"
+            Task {
+                defer { connectingIndex = nil }
+                do {
+                    selected = try selected.normalized()
+                    // Test exactly the tapped endpoint; automatic failover must not
+                    // make an unreachable selection appear to have connected.
+                    _ = try await Library(server:selected.preferredServer).api("ping")
+                    try Credentials.save(selected)
+                    player.stop(); configuration = selected
+                    await ServerRouter.shared.select(configuration:selected)
+                    status = "已保存并连接：\(connection.name)"; onChange()
+                } catch { status = "连接失败，未切换服务器：\(error.localizedDescription)" }
+            }
+        }
+        .accessibilityLabel("保存并连接\(ServerConfiguration.name(index))")
+        .accessibilityIdentifier(index == 0 ? "server.connect.primary" : "server.connect.backup\(index)")
     }
 }

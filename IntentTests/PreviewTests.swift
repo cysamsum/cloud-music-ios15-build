@@ -37,9 +37,11 @@ final class PreviewTests:XCTestCase {
         app.tabBars.buttons["更多"].tap()
         app.buttons["服务器与缓存"].tap()
         XCTAssertTrue(app.textFields["server.primary"].waitForExistence(timeout:10))
-        XCTAssertTrue(app.textFields["server.backup1"].exists)
-        XCTAssertTrue(app.textFields["server.backup2"].exists)
-        XCTAssertTrue(app.switches["server.failover"].exists)
+        for id in ["server.connect.primary","server.backup1","server.connect.backup1","server.backup2","server.connect.backup2","server.failover"] {
+            let element=app.descendants(matching:.any)[id]
+            for _ in 0..<4 { if element.exists && element.isHittable { break }; app.swipeUp() }
+            XCTAssertTrue(element.exists,"Missing server control: \(id)")
+        }
         capture(app,"06-three-server-failover-settings")
     }
     @MainActor func testLyricsScrollFollowsNativeSeekForwardAndBackward() throws {

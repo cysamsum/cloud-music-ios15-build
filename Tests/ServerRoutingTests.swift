@@ -37,6 +37,51 @@ final class ServerRoutingTests:XCTestCase {
         XCTAssertEqual(value.backup1,"https://backup1.example.org/music")
         XCTAssertTrue(value.endpoints.allSatisfy { $0.username==primary.username && $0.password==primary.password })
     }
+    func testSavedThreeEntryConfigurationMigratesAndRetainsManualSelection() throws {
+        let old:[String:Any] = ["primary":["address":primary.address,"username":primary.username,"password":primary.password],"backup1":configuration.backup1,"backup2":configuration.backup2,"automaticFailover":true]
+        let migrated=try XCTUnwrap(ServerConfiguration.decodeStored(JSONSerialization.data(withJSONObject:old)))
+        XCTAssertEqual(migrated.preferredIndex,0); XCTAssertEqual(migrated.preferredServer,primary)
+        for index in 0..<3 {
+            var selected=configuration; selected.preferredIndex=index
+            let restored=try XCTUnwrap(ServerConfiguration.decodeStored(JSONEncoder().encode(selected)))
+            XCTAssertEqual(restored.preferredIndex,index)
+            XCTAssertEqual(restored.preferredServer.address,selected.endpoints[index].address)
+            XCTAssertEqual(Library(configuration:restored).server.identity,restored.preferredServer.identity)
+        }
+        var blank=configuration; blank.backup1=""; blank.preferredIndex=1
+        XCTAssertThrowsError(try blank.normalized())
+        var invalid=configuration; invalid.preferredIndex=4
+        XCTAssertThrowsError(try invalid.normalized())
+    }
+    func testManualSelectionRoutesToEveryEntryEvenWhenAutomaticFailoverIsDisabled() async throws {
+        let router=ServerRouter()
+        for index in [2,1,0] {
+            var selected=configuration; selected.preferredIndex=index; selected.automaticFailover=false
+            var seen:[String]=[]
+            let result=try await router.execute(configuration:selected) { server in seen.append(server.address); return server.address }
+            XCTAssertEqual(result,selected.preferredServer.address)
+            XCTAssertEqual(seen,[selected.preferredServer.address])
+        }
+    }
+    func testManualReselectionOverridesStickyFallbackAndFailureDoesNotUseAnotherEntry() async throws {
+        let router=ServerRouter(); var selected=configuration; selected.preferredIndex=2
+        var seen:[String]=[]
+        _ = try await router.execute(configuration:selected) { server in
+            seen.append(server.address)
+            if server.address==selected.backup2 { throw URLError(.cannotConnectToHost) }
+            return server.address
+        }
+        XCTAssertEqual(seen,[selected.backup2,primary.address])
+        await router.select(configuration:selected); seen=[]
+        _ = try await router.execute(configuration:selected) { server in seen.append(server.address); return server.address }
+        XCTAssertEqual(seen,[selected.backup2])
+        selected.automaticFailover=false; seen=[]
+        do {
+            _ = try await router.execute(configuration:selected) { server -> String in seen.append(server.address); throw URLError(.timedOut) }
+            XCTFail("Expected selected endpoint failure")
+        } catch {}
+        XCTAssertEqual(seen,[selected.backup2])
+    }
     func testNetworkFailureTriesBothBackupsOnceAndHonorsDisabledSwitch() async throws {
         let router=ServerRouter(); var seen:[String]=[]
         let value=try await router.execute(configuration:configuration) { server in
