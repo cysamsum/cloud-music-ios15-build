@@ -82,6 +82,7 @@ struct LibraryHomeView: View {
     var body: some View {
         List {
             Section("浏览音乐") {
+                NavigationLink { LibraryView(title:"歌手",section:"artists") } label: { Label("歌手",systemImage:"person.2") }.accessibilityIdentifier("library.artists")
                 NavigationLink { LibraryView(title:"文件夹",section:"folders") } label: { Label("文件夹",systemImage:"folder") }.accessibilityIdentifier("library.folders")
                 NavigationLink { LibraryView(title:"播放列表",section:"playlists") } label: { Label("播放列表",systemImage:"music.note.list") }
                 NavigationLink { FolderListsView() } label: { Label("文件夹生成的列表",systemImage:"folder.badge.gearshape") }.accessibilityIdentifier("library.folderLists")

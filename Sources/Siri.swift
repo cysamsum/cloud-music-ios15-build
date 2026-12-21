@@ -57,12 +57,7 @@ struct ArtistQuery: EntityStringQuery {
         try await Library().artists(string).map { ArtistEntity(id:$0.id,name:$0.name) }
     }
     func suggestedEntities() async throws -> [ArtistEntity] {
-        let r=try await Library().api("getArtists")
-        let indices=Library.objects((r["artists"] as? [String:Any])?["index"])
-        return indices.flatMap { Library.objects($0["artist"]) }.prefix(50).compactMap {
-            guard let id=$0["id"] as? String,let name=$0["name"] as? String else { return nil }
-            return ArtistEntity(id:id,name:name)
-        }
+        try await Library().items("artists").prefix(50).map { ArtistEntity(id:$0.id,name:$0.title) }
     }
     func entities(for identifiers: [String]) async throws -> [ArtistEntity] {
         var values: [ArtistEntity] = []

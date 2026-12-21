@@ -68,7 +68,7 @@ extension Library {
                 results.insert(.named(name),at:0)
             }
         }
-        return results
+        return MusicText.sortArtists(results, name: \.name)
     }
     func artist(_ id:String) async throws -> CatalogArtist {
         if let name=CatalogArtist.decodeName(id) { return .named(name) }

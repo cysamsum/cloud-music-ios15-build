@@ -272,6 +272,14 @@ struct Library {
     func favorites() async throws -> [Track] { try await tracks("getStarred2", "starred2", "song") }
     func items(_ section: String) async throws -> [LibraryItem] {
         switch section {
+        case "artists":
+            let r = try await api("getArtists")
+            let groups = Self.objects((r["artists"] as? [String:Any])?["index"])
+            let artists = groups.flatMap { Self.objects($0["artist"]) }.compactMap { value -> LibraryItem? in
+                guard let id=value["id"] as? String, let name=value["name"] as? String else { return nil }
+                return LibraryItem(id:id,title:name,kind:"artist")
+            }
+            return MusicText.sortArtists(artists, name: \.title)
         case "folders":
             let r = try await api("getMusicFolders")
             return Self.objects((r["musicFolders"] as? [String: Any])?["musicFolder"]).map { LibraryItem(id: String(describing: $0["id"] ?? ""), title: $0["name"] as? String ?? "曲库", kind: "folderRoot") }
@@ -291,6 +299,7 @@ struct Library {
     }
     func children(_ item: LibraryItem) async throws -> ([LibraryItem], [Track]) {
         switch item.kind {
+        case "artist": return ([], try await artistSongs(item.id))
         case "playlist", "folderPlaylist": return ([], try await playlist(item.id))
         case "radio":
             let r = try await api("getInternetRadioStations")
@@ -308,7 +317,7 @@ struct Library {
                 guard let id = value["id"] as? String, !id.isEmpty, seen.insert(id).inserted else { return nil }
                 return LibraryItem(id:id,title:value["name"] as? String ?? value["title"] as? String ?? "目录",kind:"directory")
             }
-            return (items, children.filter { $0["isDir"] as? Bool != true && $0["isVideo"] as? Bool != true }.map { Track($0) })
+            return (MusicText.sortArtists(items, name: \.title), children.filter { $0["isDir"] as? Bool != true && $0["isVideo"] as? Bool != true }.map { Track($0) })
         default:
             let r = try await api("getMusicDirectory", ["id": item.id])
             let children = Self.objects((r["directory"] as? [String: Any])?["child"])
@@ -344,6 +353,19 @@ enum MusicText {
     }()
     static func simplify(_ value: String) -> String {
         value.precomposedStringWithCompatibilityMapping.unicodeScalars.map { mapping[String($0)] ?? String($0) }.joined()
+    }
+    static func pinyinSortKey(_ value: String) -> String {
+        let simple = simplify(value)
+        let latin = simple.applyingTransform(.toLatin, reverse:false) ?? simple
+        return latin.folding(options:[.diacriticInsensitive,.caseInsensitive,.widthInsensitive], locale:Locale(identifier:"zh_CN"))
+            .components(separatedBy:CharacterSet.alphanumerics.inverted).joined()
+    }
+    static func sortArtists<T>(_ values: [T], name: (T) -> String) -> [T] {
+        let keyed = values.enumerated().map { (index:$0.offset, key:pinyinSortKey(name($0.element)), value:$0.element) }
+        return keyed.sorted { lhs,rhs in
+            let order=lhs.key.compare(rhs.key,options:.numeric)
+            return order == .orderedSame ? lhs.index < rhs.index : order == .orderedAscending
+        }.map(\.value)
     }
     static func normal(_ value: String) -> String {
         simplify(value).lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).joined()

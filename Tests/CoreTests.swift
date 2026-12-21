@@ -1,7 +1,26 @@
 import XCTest
+import JavaScriptCore
 @testable import CloudMusicAI
 
 final class CoreTests: XCTestCase {
+    func testBundledLyricsMatcherRecognizesTraditionalAndSimplifiedNamesBothWays() throws {
+        let context=try XCTUnwrap(JSContext())
+        for name in ["music-text","lyrics-core"] {
+            let url=try XCTUnwrap(Bundle.main.url(forResource:name,withExtension:"js",subdirectory:"Lyrics"))
+            context.evaluateScript(try String(contentsOf:url,encoding:.utf8))
+        }
+        let checks="""
+        (()=>{
+          const c=LyricsCore,t={title:'吻別',artist:'張學友',album:'真愛',duration:305};
+          const simple={trackName:'吻别',artistName:'张学友',duration:305};
+          return c.sameTrack(simple,t) && c.sameTrack({trackName:'吻別',artistName:'張學友',duration:305},{title:'吻别',artist:'张学友',duration:305}) &&
+            c.autoMatches([simple],t).length===1 && c.searchTrack(t).title==='吻别' && c.searchTrack(t).artist==='张学友' && t.title==='吻別' &&
+            !c.sameTrack({...simple,trackName:'吻别 (Live)'},t) && !c.sameTrack({...simple,artistName:'其他歌手'},t);
+        })()
+        """
+        XCTAssertTrue(try XCTUnwrap(context.evaluateScript(checks)).toBool())
+        XCTAssertNil(context.exception)
+    }
     func testServerNormalizationRetainsBasePath() throws {
         XCTAssertEqual(try Server.normalize(" https://example.org/music/rest/ "), "https://example.org/music")
         XCTAssertEqual(try Server.normalize("http://192.168.1.9:4533/"), "http://192.168.1.9:4533")
