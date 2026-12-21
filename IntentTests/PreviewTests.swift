@@ -8,8 +8,16 @@ final class PreviewTests:XCTestCase {
         app.buttons["测试文件夹"].tap()
         let directory=app.navigationBars["测试文件夹"]
         XCTAssertTrue(directory.waitForExistence(timeout:10))
-        let create=directory.buttons["folder.create"]
-        XCTAssertTrue(create.waitForExistence(timeout:10)); create.tap()
+        // During a navigation transition SwiftUI can expose both old and new
+        // toolbar buttons in the current navigation bar's accessibility tree.
+        let create=directory.buttons.matching(identifier:"folder.create")
+        let settled=XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in
+            create.count == 1 && create.element(boundBy:0).isHittable
+        },object:nil)
+        guard XCTWaiter.wait(for:[settled],timeout:10) == .completed else {
+            return XCTFail("当前目录的创建按钮未就绪")
+        }
+        create.element(boundBy:0).tap()
         let name = app.textFields["folder.name"]; XCTAssertTrue(name.waitForExistence(timeout:10))
         name.tap(); name.typeText("UI列表")
         app.buttons["创建"].tap()
