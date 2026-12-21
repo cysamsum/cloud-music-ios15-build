@@ -43,6 +43,23 @@ private final class AudioHTTPFixture: @unchecked Sendable {
 }
 
 final class PlaybackReliabilityTests: XCTestCase {
+    @MainActor func testLyricsPositionReadsOutputClockWithoutWaitingForCoarseUIProgress() async throws {
+        let player=MusicPlayer.shared,url=try IntegrationFixture.audio(seconds:64)
+        player.stop();player.shuffle=false
+        defer { player.stop();player.debugPreparation=nil }
+        player.debugPreparation={ _ in (PreparedSong(url:url,duration:64,temporary:false),Server()) }
+        try await player.play([Track(["id":"lyrics-clock","duration":64])])
+        for _ in 0..<160 {
+            if player.debugOutputPosition > .1 { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        XCTAssertGreaterThan(player.debugOutputPosition,.1)
+        player.pause();try await Task.sleep(for:.milliseconds(50))
+        let actual=player.debugOutputPosition
+        player.elapsed=actual+4
+        XCTAssertEqual(player.lyricsPosition,actual,accuracy:.05)
+        XCTAssertGreaterThan(abs(player.lyricsPosition-player.elapsed),3)
+    }
     @MainActor func testUnfinishedNextSongDownloadIsPromotedWithoutRestart() async throws {
         let player = MusicPlayer.shared, url = try IntegrationFixture.audio(seconds:64)
         player.stop(); player.shuffle = false

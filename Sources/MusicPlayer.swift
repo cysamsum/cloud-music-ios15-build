@@ -45,6 +45,11 @@ enum PlaybackClock {
         if let streaming { return streaming.state == 0 || streaming.state == 4 ? streamingLastPosition : streaming.position }
         return player.currentItem?.currentTime().seconds ?? elapsed
     }
+    var lyricsPosition: Double {
+        guard pendingPosition == nil, preparationTask == nil else { return elapsed }
+        let value=outputPosition
+        return value.isFinite ? PlaybackClock.position(value,duration:duration) : elapsed
+    }
     private var outputState: AVPlayer.TimeControlStatus {
         guard let streaming else { return player.timeControlStatus }
         return streaming.state == 2 ? .playing : streaming.state == 1 ? .waitingToPlayAtSpecifiedRate : .paused

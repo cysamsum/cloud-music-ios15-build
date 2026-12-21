@@ -20,6 +20,7 @@ struct LyricsPlugin: Codable {
 final class LyricsActivity: @unchecked Sendable {
     private let lock = NSLock()
     private var active = true
+    private var clockTimer: Timer?
     private var generation = 0
     func set(_ value: Bool) { lock.lock(); defer { lock.unlock() }; if value != active { generation += 1 }; active = value }
     func ticket() -> Int { lock.lock(); defer { lock.unlock() }; return generation }
@@ -118,6 +119,15 @@ final class LyricsBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     func setActive(_ value: Bool) {
         if active != value, ready { web?.evaluateJavaScript("window.AVSubLyrics.setActive(\(value ? "true" : "false"))", completionHandler: nil) }
         active = value; activity.set(value)
+        if value && clockTimer == nil {
+            let timer=Timer(timeInterval:0.1,repeats:true) { [weak self] timer in
+                MainActor.assumeIsolated {
+                    guard let self else { timer.invalidate(); return }
+                    self.snapshot()
+                }
+            }
+            clockTimer=timer; RunLoop.main.add(timer,forMode:.common)
+        } else if !value { clockTimer?.invalidate(); clockTimer=nil }
     }
     private let worker = DispatchQueue(label: "app.cloudmusic.lyrics", qos: .utility)
     private var folder: URL {
@@ -157,7 +167,7 @@ final class LyricsBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
         guard let t = MusicPlayer.shared.current else { return }
         let p = MusicPlayer.shared
         let query=MusicQuery(t)
-        call("update", ["trackID":p.sourceIdentity+"|"+t.key,"title": t.title, "artist": t.artist, "album": t.album,"queryTitle":query.title,"queryArtist":query.artist, "duration": p.duration, "elapsed": p.elapsed, "playing": p.playing, "advancing": p.playing && !p.buffering] as [String: Any])
+        call("update", ["trackID":p.sourceIdentity+"|"+t.key,"title": t.title, "artist": t.artist, "album": t.album,"queryTitle":query.title,"queryArtist":query.artist, "duration": p.duration, "elapsed": p.lyricsPosition, "playing": p.playing, "advancing": p.playing && !p.buffering] as [String: Any])
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         ready = true

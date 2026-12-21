@@ -9,8 +9,8 @@
   function playhead() {
     if (!track) return 0;
     // Native playback time remains authoritative. Interpolate only between its
-    // one-second updates; never keep singing through a stalled native clock.
-    const delta = track.playing && track.advancing !== false && webActive && !document.hidden ? Math.min(1.1, Math.max(0, (performance.now() - anchorTime) / 1000)) : 0;
+    // 100 ms samples; stop extrapolating if its actual clock stops arriving.
+    const delta = track.playing && track.advancing !== false && webActive && !document.hidden ? Math.min(.25, Math.max(0, (performance.now() - anchorTime) / 1000)) : 0;
     const now = anchorElapsed + delta;
     return Number(track.duration) > 0 ? Math.min(Number(track.duration), now) : now;
   }
