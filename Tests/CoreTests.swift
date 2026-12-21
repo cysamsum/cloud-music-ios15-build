@@ -3,6 +3,30 @@ import JavaScriptCore
 @testable import CloudMusicAI
 
 final class CoreTests: XCTestCase {
+    func testBundledSourceUpgradePreservesEditedPlugins() throws {
+        let url=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"plugin-netease-v1",withExtension:"js"))
+        let original=try String(contentsOf:url,encoding:.utf8)
+        XCTAssertEqual(LyricsPlugin.upgradedBundledSource(id:"custom.netease",source:original,replacement:"new"),"new")
+        XCTAssertEqual(LyricsPlugin.upgradedBundledSource(id:"custom.netease",source:original+"\n// user edit",replacement:"new"),original+"\n// user edit")
+        XCTAssertEqual(LyricsPlugin.upgradedBundledSource(id:"custom.other",source:original,replacement:"new"),original)
+    }
+    func testBundledYRCParserRetainsWordDurationAndRests() throws {
+        let context=try XCTUnwrap(JSContext())
+        for name in ["music-text","lyrics-core"] {
+            let url=try XCTUnwrap(Bundle.main.url(forResource:name,withExtension:"js",subdirectory:"Lyrics"))
+            context.evaluateScript(try String(contentsOf:url,encoding:.utf8))
+        }
+        let script="""
+        (()=>{
+          const c=LyricsCore,p=c.parse('[2000,8000](2000,200,0)你(3500,1000,0)好(5000,4000,0)啊');
+          const words=c.karaokeParts(p.rows,0,100);
+          const plain=c.karaokeParts(c.parse('[00:02]普通歌词').rows,0,100);
+          return words.length===3 && words[0].end===2.2 && words[1].start===3.5 && words[2].end===9 &&
+            c.karaokeProgress(words[1],3)===0 && c.karaokeProgress(words[2],7)===.5 && plain.every(w=>w.start===2 && w.end===2);
+        })()
+        """
+        XCTAssertEqual(context.evaluateScript(script)?.toBool(),true,context.exception?.toString() ?? "YRC word timing failed")
+    }
     func testBundledLyricsMatcherRecognizesTraditionalAndSimplifiedNamesBothWays() throws {
         let context=try XCTUnwrap(JSContext())
         for name in ["music-text","lyrics-core"] {

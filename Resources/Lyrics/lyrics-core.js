@@ -7,6 +7,18 @@
     const offset = offsetMatch ? Number(offsetMatch[1]) / 1000 : 0;
     const rows = [], plain = [];
     for (const line of text.split('\n')) {
+      // YRC is plain text: line start/duration and word start/duration in ms.
+      const yrc = line.match(/^\[(\d+),(\d+)\](.*)$/);
+      if (yrc) {
+        const start = Number(yrc[1]) / 1000 - offset, end = start + Number(yrc[2]) / 1000;
+        const tokens = [...yrc[3].matchAll(/\((\d+),(\d+),(\d+)\)/g)];
+        const words = tokens.map((m, i) => ({ t: Number(m[1]) / 1000 - offset, end: (Number(m[1]) + Number(m[2])) / 1000 - offset, text: yrc[3].slice(m.index + m[0].length, i + 1 < tokens.length ? tokens[i + 1].index : undefined) }));
+        const value = words.map(w => w.text).join('');
+        const valid = Number.isFinite(end) && end >= start && tokens.length && !yrc[3].slice(0, tokens[0].index).trim() && words.every((w, i) => w.t >= start && w.end >= w.t && w.end <= end + .001 && (!i || w.t >= words[i - 1].t));
+        if (valid && value.trim()) rows.push({ t: start, end, text: value, words });
+        continue;
+      }
+      if (/^\s*\{/.test(line)) continue; // YRC credit metadata is not sung text.
       // LRC mm:ss and extended hh:mm:ss; one, two or three decimal digits.
       const tags = [...line.matchAll(/\[(?:(\d+):)?(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g)];
       const content = line.replace(/\[(?:(\d+):)?(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/g, '').trim();
@@ -54,11 +66,11 @@
     if (!row) return [];
     // Translations sharing a timestamp use the next distinct line as their end.
     const next = rows.slice(index + 1).find(item => item.t > row.t);
-    const end = next ? next.t : Number(duration) > row.t ? Number(duration) : row.t + 4;
+    const end = Number.isFinite(row.end) ? row.end : next ? next.t : Number(duration) > row.t ? Number(duration) : row.t + 4;
     const words = row.words || [{ t: row.t, text: row.text }], parts = [];
     words.forEach((word, i) => {
       const chars = segmenter ? Array.from(segmenter.segment(word.text), item => item.segment) : Array.from(word.text);
-      const start = Math.min(end, word.t), stop = Math.max(start, Math.min(end, i + 1 < words.length ? words[i + 1].t : end));
+      const start = Math.min(end, word.t), stop = row.words ? Math.max(start, Math.min(end, Number.isFinite(word.end) ? word.end : i + 1 < words.length ? words[i + 1].t : start)) : start;
       chars.forEach((text, n) => parts.push({ text, start: start + (stop - start) * n / chars.length, end: start + (stop - start) * (n + 1) / chars.length }));
     });
     return parts;

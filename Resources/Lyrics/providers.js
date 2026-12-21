@@ -92,6 +92,11 @@
         d = (await read(url('https://lyrics.kugou.com/download', { ver: 1, client: 'pc', id: c.id, accesskey: c.accesskey, fmt: 'lrc', charset: 'utf8' }))).data;
         text = text64(d.content);
       } else if (c.source === 'netease') {
+        try {
+          const timed = (await read(url('https://music.163.com/api/song/lyric/v1', { id: c.id, lv: -1, kv: -1, tv: -1, yv: -1, ytv: -1, yrv: -1 }))).data;
+          const yrc = timed.yrc && timed.yrc.lyric || '';
+          if (core.parse(yrc).rows.some(row => row.words)) return { ...c, syncedLyrics: yrc, plainLyrics: '' };
+        } catch (e) { /* Retain the ordinary lyric fallback. */ }
         d = (await read(url('https://music.163.com/api/song/lyric', { id: c.id, lv: -1, kv: -1, tv: -1 }))).data;
         text = (d.lrc && d.lrc.lyric || '') + '\n' + (d.tlyric && d.tlyric.lyric || '');
       } else if (c.source === 'qqmusic') {

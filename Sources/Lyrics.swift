@@ -10,6 +10,11 @@ struct LyricsPlugin: Codable {
     var version: String
     var enabled: Bool
     var source: String
+    static func upgradedBundledSource(id:String,source:String,replacement:String) -> String {
+        let normalized=source.replacingOccurrences(of:"\r\n",with:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+        let digest=SHA256.hash(data:Data(normalized.utf8)).map { String(format:"%02x",$0) }.joined()
+        return id == "custom.netease" && digest == "de1a8d40dafa54e8825ef5a298dd02f280a64618028ee9b396b87fa9e34640c5" ? replacement : source
+    }
 }
 
 final class LyricsActivity: @unchecked Sendable {
@@ -131,9 +136,17 @@ final class LyricsBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
         else {
             for (id, name) in [("kugou", "酷狗"), ("netease", "网易云"), ("qqmusic", "QQ 音乐"), ("minilyrics", "MiniLyrics")] {
                 if let url = Bundle.main.url(forResource: "plugin-" + id, withExtension: "js", subdirectory: "Lyrics"), let source = try? String(contentsOf: url, encoding: .utf8) {
-                    plugins.append(LyricsPlugin(id: "custom." + id, name: name, version: "1", enabled: true, source: source))
+                    plugins.append(LyricsPlugin(id: "custom." + id, name: name, version: id == "netease" ? "1.1" : "1", enabled: true, source: source))
                 }
             }
+        }
+        if let url=Bundle.main.url(forResource:"plugin-netease",withExtension:"js",subdirectory:"Lyrics"),let replacement=try? String(contentsOf:url,encoding:.utf8) {
+            var changed=false
+            for index in plugins.indices {
+                let upgraded=LyricsPlugin.upgradedBundledSource(id:plugins[index].id,source:plugins[index].source,replacement:replacement)
+                if upgraded != plugins[index].source { plugins[index].source=upgraded; plugins[index].version="1.1"; changed=true }
+            }
+            if changed { savePlugins() }
         }
         if let data = try? Data(contentsOf: cacheURL), let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { cache = value }
     }
@@ -161,7 +174,7 @@ final class LyricsBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
                 }
                 text=lines.joined(separator:"\n")
             } else { text="[00:00.00]这是一条同步歌词\n[00:00.50]歌词跟随歌曲进度\n[00:01.25]支持导入 LRC 与 JS 接口" }
-            let fixture:[String:Any]=["text":text,"source":"界面测试样本","offset":0,"savedAt":Date().timeIntervalSince1970*1000]
+            let fixture:[String:Any]=["text":text,"source":"界面测试样本","offset":0,"manual":true,"savedAt":Date().timeIntervalSince1970*1000]
             webView.evaluateJavaScript("window.AVSubLyrics.restoreCache({[window.LyricsCore.trackKey("+LyricsNetwork.json(value)+")]:"+LyricsNetwork.json(fixture)+"})",completionHandler:nil)
             sendPlugins(); snapshot(); return
         }

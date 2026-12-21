@@ -63,7 +63,7 @@
     } else if (parsed.plain) { el.className = 'plain'; el.textContent = parsed.plain; }
     else { const p = document.createElement('p'); p.className = 'empty'; p.textContent = note || '暂无歌词'; el.append(p); }
     $('source').textContent = value ? value.source || '已保存' : '尚未载入';
-    $('timing').textContent = parsed.synced ? parsed.rows.some(row => row.words) ? '卡拉 OK · 逐字同步' : '卡拉 OK · 估算字速' : parsed.plain ? '纯文本歌词' : '等待歌词';
+    $('timing').textContent = parsed.synced ? parsed.rows.some(row => row.words) ? '卡拉 OK · 源逐字时间' : '逐句同步 · 此版本无逐字时间' : parsed.plain ? '纯文本歌词' : '等待歌词';
     $('scroll').scrollTop = 0; offsetLabel(); controls(); paint(); scheduleAnimation();
   }
   function paint() {
@@ -166,9 +166,33 @@
   function recordFor(c) {
     return { text: c.syncedLyrics || c.plainLyrics || '', instrumental: !!c.instrumental, source: sourceName(c.source), offset: 0 };
   }
-  function accept(c) {
+  function scheduleWordTiming() {
+    const saved = record, snapshot = track && { ...track }, targetKey = key, mine = version;
+    if (!saved || !snapshot || saved.manual || saved.source === '本地导入' || saved.instrumental || core.parse(saved.text).rows.some(row => row.words) || Date.now() - Number(saved.timingCheckedAt || 0) < 86400000) return;
+    const valid = () => mine === version && key === targetKey && record === saved;
+    setTimeout(async () => {
+      if (!valid()) return;
+      try {
+        const found = await stockProviders.searchOne('netease', snapshot);
+        if (!valid()) return;
+        for (const candidate of core.autoMatches(found, snapshot).slice(0, 2)) {
+          const value = await stockProviders.resolve(candidate);
+          if (!valid()) return;
+          const timed = core.parse(value.syncedLyrics), original = core.normal(core.parse(saved.text).rows.map(row => row.text).join(''));
+          const lines = timed.rows.filter(row => row.words).map(row => core.normal(row.text)).filter(Boolean);
+          const length = lines.reduce((n, line) => n + line.length, 0), matching = lines.reduce((n, line) => n + (original.includes(line) ? line.length : 0), 0);
+          if (length && matching / length >= .65) {
+            display({ ...recordFor(value), offset: Number(saved.offset || 0), timingCheckedAt: Date.now() }); save();
+            status('已切换为源逐字时间，停顿和字音时长按歌词数据同步。'); return;
+          }
+        }
+      } catch (e) { /* The saved line lyrics remain immediately available offline. */ }
+      if (valid()) { saved.timingCheckedAt = Date.now(); save(); status('此版本暂未取得逐字时间，保留逐句同步。'); }
+    }, 300);
+  }
+  function accept(c, manual = false) {
     if (!c || (!c.syncedLyrics && !c.plainLyrics && !c.instrumental)) return;
-    display(recordFor(c)); save();
+    display({ ...recordFor(c), manual }); save(); scheduleWordTiming();
     status(c.instrumental ? '这首歌曲被标记为纯音乐。' : parsed.synced ? '歌词已保存，可离线查看。不同步时可在下方调整。' : '找到纯文本歌词；可导入 LRC 获得时间同步。');
   }
   function showCandidates(items) {
@@ -202,13 +226,13 @@
     try {
       const resolved = await providers.resolve(c);
       if (mine !== version || key !== targetKey) return;
-      accept(resolved); hideChooser();
+      accept(resolved, true); hideChooser();
     } catch (e) { if (mine === version && key === targetKey) { status(e.message); $('resultsStatus').textContent = e.message + '，可选择其他结果。'; } }
   }
   async function lookup(force) {
     if (!track || !track.title) return;
     const mine = ++version, snapshot = { ...track }, targetKey = key;
-    if (!force && cache[key]) { display(cache[key]); status('已载入本地保存的歌词。'); return; }
+    if (!force && cache[key]) { display(cache[key]); status('已载入本地保存的歌词。'); scheduleWordTiming(); return; }
     const valid = () => mine === version && key === targetKey;
     const items = [], errors = [];
     // The old exact lookup may return 400/503. Every failure now falls through.

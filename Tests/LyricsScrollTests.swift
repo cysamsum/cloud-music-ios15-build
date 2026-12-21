@@ -21,9 +21,10 @@ final class LyricsScrollTests:XCTestCase {
             try await Task.sleep(for:.milliseconds(100))
         }
         XCTAssertTrue(ready)
-        let track:[String:Any]=["trackID":"test:karaoke","title":"卡拉 OK 歌词","artist":"测试歌手","duration":20,"elapsed":3,"playing":false,"advancing":false]
-        let text="[00:00]这是一行很长的卡拉 OK 歌词，换行后仍按阅读顺序逐字高亮\n[00:08]让音乐继续流动\n[00:16]最后一句"
-        let record=LyricsNetwork.json(["text":text,"source":"本地测试","offset":0] as [String:Any])
+        let track:[String:Any]=["trackID":"test:karaoke","title":"卡拉 OK 歌词","artist":"测试歌手","duration":20,"elapsed":3.05,"playing":false,"advancing":false]
+        let words="这是一行很长的卡拉 OK 歌词，换行后仍按阅读顺序逐字高亮".enumerated().map { index,character in "(\(index*200),150,0)\(character)" }.joined()
+        let text="[0,8000]"+words+"\n[8000,8000](8000,500,0)让(9000,500,0)音(10000,500,0)乐(11000,500,0)继(12000,500,0)续(13000,1000,0)流动\n[16000,4000](16000,4000,0)最后一句"
+        let record=LyricsNetwork.json(["text":text,"source":"本地测试","offset":0,"manual":true] as [String:Any])
         _=try await web.evaluateJavaScript("document.body.classList.add('embedded');window.AVSubLyrics.restoreCache({'track:test:karaoke':\(record)});window.AVSubLyrics.update(\(LyricsNetwork.json(track)))")
         func fills() async throws -> [Double] {
             let raw=try await web.evaluateJavaScript("JSON.stringify(Array.from(document.querySelector('.line.current').children,s=>parseFloat(s.style.getPropertyValue('--fill'))))") as! String
@@ -74,7 +75,7 @@ final class LyricsScrollTests:XCTestCase {
         }
         let text=lines.joined(separator:"\n")
         let track:[String:Any]=["trackID":"test:stable-song","title":"滚动测试","artist":"歌手","duration":60,"elapsed":0,"playing":true]
-        let js=LyricsNetwork.json(track),record=LyricsNetwork.json(["text":text,"source":"本地测试","offset":0] as [String:Any])
+        let js=LyricsNetwork.json(track),record=LyricsNetwork.json(["text":text,"source":"本地测试","offset":0,"manual":true] as [String:Any])
         _=try await web.evaluateJavaScript("document.body.classList.add('embedded');window.AVSubLyrics.restoreCache({[LyricsCore.trackKey(\(js))]:\(record)});window.AVSubLyrics.update(\(js))")
         func state(_ elapsed:Int,_ duration:Double=60) async throws -> [String:Any] {
             var next=track; next["elapsed"]=elapsed; next["duration"]=duration
