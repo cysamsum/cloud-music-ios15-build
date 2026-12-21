@@ -12,6 +12,11 @@ on:
         required: false
         default: true
         type: boolean
+      run_core:
+        description: Run the native core regression suite
+        required: false
+        default: true
+        type: boolean
 permissions:
   contents: read
 jobs:
@@ -53,12 +58,13 @@ jobs:
             build/package-audit.json
           retention-days: 7
       - name: Run native core tests
+        if: inputs.run_core
         run: |
           set -o pipefail
           command -v gtimeout >/dev/null 2>&1 || brew install coreutils
           gtimeout 900 xcodebuild -test-timeouts-enabled YES -default-test-execution-time-allowance 60 -maximum-test-execution-time-allowance 90 -project CloudMusicAI.xcodeproj -scheme CloudMusicAI -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' -derivedDataPath build/Simulator -resultBundlePath build/CoreTests.xcresult -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO CLOUD_MUSIC_BUNDLE_ID="$CLOUD_MUSIC_BUNDLE_ID" SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG $SIRI_FLAGS" test 2>&1 | tee build-tests.log
       - name: Upload native test evidence
-        if: always()
+        if: always() && inputs.run_core
         uses: actions/upload-artifact@v4
         with:
           name: CloudMusicAI-core-log
@@ -66,7 +72,7 @@ jobs:
             build-tests.log
           retention-days: 7
       - name: Export native lyric render evidence
-        if: always()
+        if: always() && inputs.run_core
         run: |
           if [ -d build/CoreTests.xcresult ]; then
             xcrun xcresulttool export attachments --path build/CoreTests.xcresult --output-path build/core-screenshots

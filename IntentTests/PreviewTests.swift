@@ -6,7 +6,10 @@ final class PreviewTests:XCTestCase {
         app.buttons["library.folders"].tap()
         app.buttons["音乐目录"].tap()
         app.buttons["测试文件夹"].tap()
-        app.buttons["folder.create"].tap()
+        let directory=app.navigationBars["测试文件夹"]
+        XCTAssertTrue(directory.waitForExistence(timeout:10))
+        let create=directory.buttons["folder.create"]
+        XCTAssertTrue(create.waitForExistence(timeout:10)); create.tap()
         let name = app.textFields["folder.name"]; XCTAssertTrue(name.waitForExistence(timeout:10))
         name.tap(); name.typeText("UI列表")
         app.buttons["创建"].tap()
