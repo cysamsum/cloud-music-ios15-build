@@ -103,7 +103,7 @@ final class ArtistPlaybackTests:XCTestCase {
         let lib=library(savedList:true),values=try await AudioCatalog.resolve("張學友的列表",library:lib)
         guard case .playlist=try XCTUnwrap(values.first) else { return XCTFail("Expected existing playlist") }
         let tracks=try await AudioCatalog.tracks(for:values[0],library:lib)
-        XCTAssertEqual(tracks.map(\.id),["s2","s1"])
+        XCTAssertEqual(tracks.map(\.id),["s1","s2"],"The selected saved playlist retains precedence and its songs use title pinyin order")
     }
     func testArtistMatchingDoesNotUseSongTitleAndAcceptsDuets() {
         XCTAssertFalse(CatalogArtist.matches(Track(["title":"張學友的故事","artist":"其他歌手"]),"张学友"))

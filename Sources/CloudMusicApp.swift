@@ -193,7 +193,7 @@ struct LibraryView: View {
     private func applyUpdate(_ value:FolderPlaylistUpdate) async {
         do {
             let saved = try await Library().replaceFolderPlaylist(value.before,tracks:value.tracks)
-            tracks = saved.tracks; update = nil
+            tracks = MusicText.sortArtists(saved.tracks, name: \.title); update = nil
             managedFolder = saved
             message = "服务器已确认更新：新增 \(value.added.count) 首，移除 \(value.removed.count) 首"
         } catch { update = nil; self.error = error.localizedDescription }
