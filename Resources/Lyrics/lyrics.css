@@ -10,3 +10,8 @@ select{display:block;width:100%;margin-top:5px;padding:12px;border-radius:10px;b
 .plugin-error{color:#efbaad;font-size:12px;line-height:1.5;overflow-wrap:anywhere;margin-bottom:0}
 html{height:100%;overflow:hidden}body{display:flex;flex-direction:column}header{flex:none}main{flex:1;min-height:0;height:auto}#scroll{min-height:0}#status{flex:none}
 body.embedded{height:100%;background:#102326}body.embedded header{padding:4px 12px;height:40px}body.embedded #close{display:none}body.embedded main{height:auto;padding:0 14px 6px}body.embedded .song,body.embedded footer{display:none}body.embedded .toolbar button{font-size:12px;min-height:36px;padding:6px}body.embedded #status{font-size:11px;margin-top:5px}body.embedded #lyrics{padding-top:22px;padding-bottom:40vh}body.embedded #lyrics .line{font-size:23px;line-height:1.6}body.embedded .adjust button{min-height:32px;padding:5px}body.embedded dialog{max-height:95%}
+/* Fill each grapheme independently so wrapped lines sing in reading order. */
+#lyrics .karaoke-char{--fill:0%;display:inline-block;white-space:pre}
+#lyrics .line.current{color:#e5eee6}
+#lyrics .line.current .karaoke-char{background:linear-gradient(90deg,#ffe185 0%,#ffe185 var(--fill),#e5eee6 var(--fill),#e5eee6 100%);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;color:transparent}
+@media(forced-colors:active){#lyrics .line.current .karaoke-char{background:none;-webkit-text-fill-color:Highlight;color:Highlight}}

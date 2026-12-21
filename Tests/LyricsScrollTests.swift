@@ -4,6 +4,50 @@ import UIKit
 @testable import CloudMusicAI
 
 final class LyricsScrollTests:XCTestCase {
+    @MainActor func testKaraokeFillRendersWrappedLyricsAndFreezesAtBufferPauseAndBackwardSeek() async throws {
+        let config=WKWebViewConfiguration(),bridge=LyricsBridge()
+        config.userContentController.add(bridge,name:"avsubLyrics")
+        let web=WKWebView(frame:CGRect(x:0,y:0,width:390,height:520),configuration:config)
+        let scene=try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window=UIWindow(windowScene:scene),controller=UIViewController()
+        let previous=scene.windows.first { $0.isKeyWindow }
+        window.frame=web.frame; window.rootViewController=controller; controller.view.addSubview(web); window.makeKeyAndVisible()
+        defer { config.userContentController.removeScriptMessageHandler(forName:"avsubLyrics"); web.stopLoading(); window.isHidden=true; previous?.makeKey() }
+        let url=try XCTUnwrap(Bundle.main.url(forResource:"index",withExtension:"html",subdirectory:"Lyrics"))
+        web.loadFileURL(url,allowingReadAccessTo:url.deletingLastPathComponent())
+        var ready=false
+        for _ in 0..<100 {
+            if (try? await web.evaluateJavaScript("typeof window.AVSubLyrics === 'object'")) as? Bool == true { ready=true; break }
+            try await Task.sleep(for:.milliseconds(100))
+        }
+        XCTAssertTrue(ready)
+        let track:[String:Any]=["trackID":"test:karaoke","title":"卡拉 OK 歌词","artist":"测试歌手","duration":20,"elapsed":3,"playing":false,"advancing":false]
+        let text="[00:00]这是一行很长的卡拉 OK 歌词，换行后仍按阅读顺序逐字高亮\n[00:08]让音乐继续流动\n[00:16]最后一句"
+        let record=LyricsNetwork.json(["text":text,"source":"本地测试","offset":0] as [String:Any])
+        _=try await web.evaluateJavaScript("document.body.classList.add('embedded');window.AVSubLyrics.restoreCache({'track:test:karaoke':\(record)});window.AVSubLyrics.update(\(LyricsNetwork.json(track)))")
+        func fills() async throws -> [Double] {
+            let raw=try await web.evaluateJavaScript("JSON.stringify(Array.from(document.querySelector('.line.current').children,s=>parseFloat(s.style.getPropertyValue('--fill'))))") as! String
+            return try JSONSerialization.jsonObject(with:Data(raw.utf8)) as! [Double]
+        }
+        let initial=try await fills()
+        XCTAssertEqual(initial.first,100); XCTAssertEqual(initial.last,0)
+        XCTAssertTrue(initial.contains { $0 > 0 && $0 < 100 })
+        let clip=try await web.evaluateJavaScript("getComputedStyle(document.querySelector('.line.current .karaoke-char')).webkitBackgroundClip") as? String
+        XCTAssertEqual(clip,"text")
+        // Preserve a real WebKit render of the wrapped, partially sung line.
+        try await Task.sleep(for:.milliseconds(150))
+        let image=try await web.takeSnapshot(configuration:nil)
+        let attachment=XCTAttachment(image:image); attachment.name="karaoke-wrapped-lyrics"; attachment.lifetime = .keepAlways; add(attachment)
+        var next=track; next["playing"]=true; next["advancing"]=false
+        _=try await web.evaluateJavaScript("window.AVSubLyrics.update(\(LyricsNetwork.json(next)))")
+        try await Task.sleep(for:.milliseconds(300))
+        let buffered=try await fills(); XCTAssertEqual(buffered,initial,"Network buffering must freeze karaoke")
+        next["elapsed"]=1; next["playing"]=false
+        _=try await web.evaluateJavaScript("window.AVSubLyrics.update(\(LyricsNetwork.json(next)))")
+        let backward=try await fills(); XCTAssertLessThan(backward.reduce(0,+),initial.reduce(0,+))
+        try await Task.sleep(for:.milliseconds(200))
+        let paused=try await fills(); XCTAssertEqual(paused,backward)
+    }
     @MainActor func testEmbeddedWebViewFollowsTimeSeekDurationChangesAndManualResume() async throws {
         let config=WKWebViewConfiguration()
         let bridge=LyricsBridge()

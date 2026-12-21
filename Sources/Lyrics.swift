@@ -110,7 +110,10 @@ final class LyricsBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     var closed: () -> Void = {}
     private let activity = LyricsActivity()
     private var active = true
-    func setActive(_ value: Bool) { active = value; activity.set(value) }
+    func setActive(_ value: Bool) {
+        if active != value, ready { web?.evaluateJavaScript("window.AVSubLyrics.setActive(\(value ? "true" : "false"))", completionHandler: nil) }
+        active = value; activity.set(value)
+    }
     private let worker = DispatchQueue(label: "app.cloudmusic.lyrics", qos: .utility)
     private var folder: URL {
         let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Lyrics", isDirectory: true)
@@ -141,7 +144,7 @@ final class LyricsBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
         guard let t = MusicPlayer.shared.current else { return }
         let p = MusicPlayer.shared
         let query=MusicQuery(t)
-        call("update", ["trackID":p.sourceIdentity+"|"+t.key,"title": t.title, "artist": t.artist, "album": t.album,"queryTitle":query.title,"queryArtist":query.artist, "duration": p.duration, "elapsed": p.elapsed, "playing": p.playing] as [String: Any])
+        call("update", ["trackID":p.sourceIdentity+"|"+t.key,"title": t.title, "artist": t.artist, "album": t.album,"queryTitle":query.title,"queryArtist":query.artist, "duration": p.duration, "elapsed": p.elapsed, "playing": p.playing, "advancing": p.playing && !p.buffering] as [String: Any])
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         ready = true
@@ -237,13 +240,13 @@ struct LyricsView: View {
     @ObservedObject private var player = MusicPlayer.shared
     @Environment(\.scenePhase) private var phase
     @Environment(\.dismiss) private var dismiss
-    var body: some View { LyricsWebView(active: phase == .active, revision: player.elapsed, close: { dismiss() },trackID:player.current?.key ?? "").ignoresSafeArea(edges: .bottom) }
+    var body: some View { LyricsWebView(active: phase == .active, revision: player.elapsed, close: { dismiss() },trackID:(player.current?.key ?? "")+"|\(player.duration)|\(player.playing)|\(player.buffering)").ignoresSafeArea(edges: .bottom) }
 }
 struct LyricsPanel: View {
     @ObservedObject private var player=MusicPlayer.shared
     @Environment(\.scenePhase) private var phase
     var close:()->Void
-    var body:some View { LyricsWebView(active:phase == .active,revision:player.elapsed,close:close,embedded:true,trackID:(player.current?.key ?? "")+"|\(player.duration)|\(player.playing)") }
+    var body:some View { LyricsWebView(active:phase == .active,revision:player.elapsed,close:close,embedded:true,trackID:(player.current?.key ?? "")+"|\(player.duration)|\(player.playing)|\(player.buffering)") }
 }
 struct LyricsWebView: UIViewRepresentable {
     var active: Bool

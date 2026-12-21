@@ -7,8 +7,8 @@ import AppIntents
 
 enum RuntimeBuild {
     // Keep more than 15 UTF-8 bytes so release Swift stores a stable searchable literal.
-    static let tag = "DIAG-20261221-STK-1.2.11"
-    static let expectedVersion = "1.2.11"
+    static let tag = "DIAG-20261221-KARAOKE-1.2.12"
+    static let expectedVersion = "1.2.12"
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown" }
     static var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown" }
     static var label: String { "云音乐 AI \(version)（\(build)）· \(tag)" }

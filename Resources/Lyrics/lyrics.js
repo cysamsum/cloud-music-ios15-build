@@ -4,7 +4,25 @@
   let track = null, identity = '', key = '', cache = Object.create(null), record = null, parsed = core.parse('');
   let version = 0, searchVersion = 0, counter = 0, current = '', manualUntil = 0, lastFollow = -1;
   let importPending = false, pluginImportPending = false, candidates = [], plugins = [];
+  let karaokeRows = [], anchorElapsed = 0, anchorTime = 0, animation = 0, lastFrame = 0, webActive = true;
   const pending = new Map();
+  function playhead() {
+    if (!track) return 0;
+    // Native playback time remains authoritative. Interpolate only between its
+    // one-second updates; never keep singing through a stalled native clock.
+    const delta = track.playing && track.advancing !== false && webActive && !document.hidden ? Math.min(1.1, Math.max(0, (performance.now() - anchorTime) / 1000)) : 0;
+    const now = anchorElapsed + delta;
+    return Number(track.duration) > 0 ? Math.min(Number(track.duration), now) : now;
+  }
+  function scheduleAnimation() {
+    const running = track && track.playing && track.advancing !== false && parsed.synced && webActive && !document.hidden;
+    if (!running) { if (animation) cancelAnimationFrame(animation); animation = 0; return; }
+    if (!animation) animation = requestAnimationFrame(time => {
+      animation = 0;
+      if (time - lastFrame >= 32) { lastFrame = time; paint(); }
+      scheduleAnimation();
+    });
+  }
   function send(action, body = {}) { window.webkit.messageHandlers.avsubLyrics.postMessage({ action, ...body }); }
   function status(text) { $('status').textContent = text; }
   function cacheKey(value) {
@@ -29,28 +47,40 @@
   }
   function display(value, note) {
     record = value; parsed = core.parse(value && value.text); current = ''; manualUntil = 0; lastFollow = -1;
-    const el = $('lyrics'); el.replaceChildren(); el.className = '';
+    const el = $('lyrics'); el.replaceChildren(); el.className = ''; karaokeRows = [];
     $('follow').hidden = true;
     if (value && value.instrumental) {
       const p = document.createElement('p'); p.className = 'empty'; p.textContent = '纯音乐，暂无演唱歌词'; el.append(p);
     } else if (parsed.synced) {
-      for (const row of parsed.rows) { const p = document.createElement('p'); p.className = 'line'; p.textContent = row.text; el.append(p); }
+      parsed.rows.forEach((row, index) => {
+        const p = document.createElement('p'); p.className = 'line';
+        p.setAttribute('aria-label', row.text);
+        p.setAttribute('role', 'text');
+        const parts = core.karaokeParts(parsed.rows, index, track && track.duration);
+        const nodes = parts.map(part => { const span = document.createElement('span'); span.className = 'karaoke-char'; span.textContent = part.text; span.setAttribute('aria-hidden', 'true'); p.append(span); return span; });
+        karaokeRows.push({ parts, nodes }); el.append(p);
+      });
     } else if (parsed.plain) { el.className = 'plain'; el.textContent = parsed.plain; }
     else { const p = document.createElement('p'); p.className = 'empty'; p.textContent = note || '暂无歌词'; el.append(p); }
     $('source').textContent = value ? value.source || '已保存' : '尚未载入';
-    $('timing').textContent = parsed.synced ? '逐行同步' : parsed.plain ? '纯文本歌词' : '等待歌词';
-    $('scroll').scrollTop = 0; offsetLabel(); controls(); paint();
+    $('timing').textContent = parsed.synced ? parsed.rows.some(row => row.words) ? '卡拉 OK · 逐字同步' : '卡拉 OK · 估算字速' : parsed.plain ? '纯文本歌词' : '等待歌词';
+    $('scroll').scrollTop = 0; offsetLabel(); controls(); paint(); scheduleAnimation();
   }
   function paint() {
     if (!track) return;
-    $('time').textContent = stamp(track.elapsed) + ' / ' + stamp(track.duration);
+    const elapsed = playhead();
+    $('time').textContent = stamp(elapsed) + ' / ' + stamp(track.duration);
     $('playPause').textContent = track.playing ? '暂停' : '播放';
     if (!parsed.synced) return;
-    const indices = core.active(parsed.rows, track.elapsed, record && record.offset), token = indices.join(',');
+    const indices = core.active(parsed.rows, elapsed, record && record.offset), token = indices.join(',');
     if (token !== current) {
       for (const p of $('lyrics').querySelectorAll('.current')) p.classList.remove('current');
       for (const n of indices) $('lyrics').children[n].classList.add('current');
       current = token;
+    }
+    for (const index of indices) {
+      const row = karaokeRows[index];
+      row.parts.forEach((part, n) => row.nodes[n].style.setProperty('--fill', (core.karaokeProgress(part, elapsed, record && record.offset) * 100).toFixed(2) + '%'));
     }
     if (Date.now() < manualUntil) { $('follow').hidden = false; return; }
     $('follow').hidden = true;
@@ -234,6 +264,7 @@
     finally { if (mine === searchVersion) $('find').disabled = false; }
   }
   window.AVSubLyrics = {
+    setActive(value) { webActive = !!value; anchorElapsed = Number(track && track.elapsed) || 0; anchorTime = performance.now(); paint(); scheduleAnimation(); },
     plugins(value) {
       const defaults = ['custom.kugou', 'custom.netease', 'custom.qqmusic', 'custom.minilyrics'];
       plugins = Array.isArray(value) ? value.slice().sort((a, b) => defaults.indexOf(a.id) - defaults.indexOf(b.id)) : [];
@@ -250,7 +281,9 @@
       // changes must not clear the current LRC, restart lookup or reset scrolling.
       const next = value && value.title ? value.trackID || JSON.stringify([value.title, value.artist, value.album]) : '';
       const previousDuration = track && Number(track.duration) || 0;
+      const sameClock = next === identity && track && Number(track.elapsed) === Number(value.elapsed) && !!track.playing === !!value.playing && track.advancing === value.advancing;
       track = value;
+      if (!sameClock) { anchorElapsed = Number(value.elapsed) || 0; anchorTime = performance.now(); }
       if (next !== identity) {
         identity = next; key = next ? cacheKey(value) : ''; ++version; hideChooser(); $('find').disabled = false; candidates = []; $('results').replaceChildren();
         $('title').textContent = value.title || '等待播放';
@@ -260,7 +293,8 @@
       } else if (key && !record && previousDuration <= 0 && Number(value.duration) > 0) {
         key = cacheKey(value); lookup(false);
       }
-      paint(); controls();
+      if (Number(value.duration) !== previousDuration) karaokeRows.forEach((row, index) => { row.parts = core.karaokeParts(parsed.rows, index, value.duration); });
+      paint(); controls(); scheduleAnimation();
     },
     response(value) {
       const p = pending.get(value.rid); if (!p) return;
@@ -299,6 +333,7 @@
   $('scroll').addEventListener('touchstart', () => { manualUntil = Date.now() + 8000; lastFollow = -1; }, { passive: true });
   $('scroll').addEventListener('wheel', () => { manualUntil = Date.now() + 8000; lastFollow = -1; }, { passive: true });
   $('follow').onclick = () => { manualUntil = 0; lastFollow = -1; paint(); };
+  document.addEventListener('visibilitychange', () => { anchorElapsed = Number(track && track.elapsed) || 0; anchorTime = performance.now(); paint(); scheduleAnimation(); });
   // A new WKWebView or embedded layout may initially have zero available height.
   // Re-centre after the actual viewport is established, without a polling timer.
   if (typeof ResizeObserver === 'function') {

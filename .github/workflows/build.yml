@@ -62,8 +62,15 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: CloudMusicAI-core-log
-          path: build-tests.log
+          path: |
+            build-tests.log
           retention-days: 7
+      - name: Export native lyric render evidence
+        if: always()
+        run: |
+          if [ -d build/CoreTests.xcresult ]; then
+            xcrun xcresulttool export attachments --path build/CoreTests.xcresult --output-path build/core-screenshots
+          fi
       - name: Check player, lyrics and equalizer UI
         if: always() && steps.device.outcome == 'success' && inputs.run_ui
         run: |
@@ -81,6 +88,7 @@ jobs:
             build/CoreTests.xcresult
             build/Preview.xcresult
             build/screenshots
+            build/core-screenshots
             build-device.log
             build-tests.log
             build-preview.log
