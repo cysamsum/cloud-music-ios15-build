@@ -320,6 +320,8 @@
         if (key) lookup(false); else status('播放一首歌曲后，自动查找歌词。');
       } else if (key && !record && previousDuration <= 0 && Number(value.duration) > 0) {
         key = cacheKey(value); lookup(false);
+      } else if (key && record && previousDuration <= 0 && Number(value.duration) > 0) {
+        scheduleWordTiming();
       }
       if (Number(value.duration) !== previousDuration) karaokeRows.forEach((row, index) => { row.parts = core.karaokeParts(parsed.rows, index, value.duration); });
       paint(); controls(); scheduleAnimation();
