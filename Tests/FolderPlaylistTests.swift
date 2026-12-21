@@ -3,6 +3,30 @@ import XCTest
 
 final class FolderPlaylistTests:XCTestCase {
     let server = Server(address:"https://folders.example.org",username:"test")
+    func testPlaylistNamesAndSongsUseSimplifiedPinyinAndKeepIdentity() async throws {
+        let names = ["周杰倫收藏", "張學友現場", "陳奕迅精選", "Beyond", "郭富城", "李宗盛"]
+        let folder = FolderPlaylist(id:"2",name:names[2],folder:LibraryItem(id:"dir",title:"目录",kind:"directory"),recursive:true,tracks:[])
+        let library = Library(server:server) { method,params in
+            if method == "getPlaylists" {
+                return ["playlists":["playlist":names.enumerated().map { index,name in
+                    ["id":String(index),"name":name,"comment":index == 2 ? folder.comment : ""]
+                }]]
+            }
+            XCTAssertEqual(method,"getPlaylist")
+            return ["playlist":["id":params["id"] ?? "","name":names[Int(params["id"] ?? "0") ?? 0],"comment":params["id"] == "2" ? folder.comment : "","entry":[["id":"zhou","title":"周杰倫"],["id":"chen","title":"陳奕迅"],["id":"li","title":"李宗盛"],["id":"chen2","title":"陈奕迅"]]]]
+        }
+        let items = try await library.items("playlists")
+        XCTAssertEqual(items.map(\.title),["Beyond","陳奕迅精選","郭富城","李宗盛","張學友現場","周杰倫收藏"])
+        XCTAssertEqual(items.map(\.id),["3","2","4","5","1","0"])
+        XCTAssertEqual(items[1].kind,"folderPlaylist")
+        let folders = try await library.folderPlaylists()
+        XCTAssertEqual(folders.map(\.id),["2"])
+        for item in [items[0],items[1]] {
+            let (_,tracks) = try await library.children(item)
+            XCTAssertEqual(tracks.map(\.id),["chen","chen2","li","zhou"])
+            XCTAssertEqual(tracks.map(\.title),["陳奕迅","陈奕迅","李宗盛","周杰倫"])
+        }
+    }
     func testRootIncludesLooseTracksShortcutsAndDeduplicatesFolders() async throws {
         let library = Library(server:server) { method,_ in
             XCTAssertEqual(method,"getIndexes")

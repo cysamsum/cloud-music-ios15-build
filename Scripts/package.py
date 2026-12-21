@@ -15,9 +15,9 @@ expected_id = os.environ.get('CLOUD_MUSIC_BUNDLE_ID', 'app.cloudmusic.siri')
 assert re.fullmatch(r'[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+', expected_id), 'Invalid bundle identifier'
 assert info['CFBundleIdentifier'] == expected_id
 assert info['CFBundleDisplayName'] == '云音乐 AI'
-assert info['CFBundleShortVersionString'] == '1.2.12' and info['CFBundleVersion'] == '17'
+assert info['CFBundleShortVersionString'] == '1.2.13' and info['CFBundleVersion'] == '18'
 executable = (app / info['CFBundleExecutable']).read_bytes()
-assert b'DIAG-20261221-KARAOKE-1.2.12' in executable, 'Missing diagnostic build marker'
+assert b'DIAG-20261222-PLAYLIST-1.2.13' in executable, 'Missing diagnostic build marker'
 assert 'audio' in info['UIBackgroundModes']
 metadata = [p for p in app.rglob('*') if p.is_file() and '.appintents' in str(p)]
 assert metadata, 'Missing compiler-generated App Intents metadata'
@@ -41,7 +41,7 @@ version = subprocess.check_output(['xcodebuild', '-version'], text=True).strip()
 sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-version'], text=True).strip()
 report = {'display_name': info['CFBundleDisplayName'], 'bundle_id': info['CFBundleIdentifier'],
           'version': info['CFBundleShortVersionString'], 'build': info['CFBundleVersion'],
-          'program_build': 'DIAG-20261221-KARAOKE-1.2.12',
+          'program_build': 'DIAG-20261222-PLAYLIST-1.2.13',
           'executable_sha256': hashlib.sha256(executable).hexdigest(),
           'minimum_ios': info['MinimumOSVersion'], 'xcode': version, 'sdk': sdk,
           'sha256': hashlib.sha256(output.read_bytes()).hexdigest(), 'size': output.stat().st_size,

@@ -267,7 +267,7 @@ struct Library {
         guard let j = r["song"] as? [String: Any] else { throw MusicError("歌曲不存在") }
         return Track(j)
     }
-    func playlist(_ id: String) async throws -> [Track] { try await tracks("getPlaylist", "playlist", "entry", ["id": id]) }
+    func playlist(_ id: String) async throws -> [Track] { MusicText.sortArtists(try await tracks("getPlaylist", "playlist", "entry", ["id": id]), name: \.title) }
     func random() async throws -> [Track] { try await tracks("getRandomSongs", "randomSongs", "song", ["size": "50"]) }
     func favorites() async throws -> [Track] { try await tracks("getStarred2", "starred2", "song") }
     func items(_ section: String) async throws -> [LibraryItem] {
@@ -285,9 +285,9 @@ struct Library {
             return Self.objects((r["musicFolders"] as? [String: Any])?["musicFolder"]).map { LibraryItem(id: String(describing: $0["id"] ?? ""), title: $0["name"] as? String ?? "曲库", kind: "folderRoot") }
         case "playlists":
             let r = try await api("getPlaylists")
-            return Self.objects((r["playlists"] as? [String: Any])?["playlist"]).map {
+            return MusicText.sortArtists(Self.objects((r["playlists"] as? [String: Any])?["playlist"]).map {
                 LibraryItem(id:$0["id"] as? String ?? "",title:$0["name"] as? String ?? "播放列表",subtitle:FolderPlaylist.source($0["comment"] as? String) == nil ? "":"服务器文件夹列表",kind:FolderPlaylist.source($0["comment"] as? String) == nil ? "playlist":"folderPlaylist")
-            }
+            }, name: \.title)
         case "radio":
             let r = try await api("getInternetRadioStations")
             return Self.objects((r["internetRadioStations"] as? [String: Any])?["internetRadioStation"]).map { LibraryItem(id: $0["id"] as? String ?? "", title: $0["name"] as? String ?? "电台", kind: "radio") }
