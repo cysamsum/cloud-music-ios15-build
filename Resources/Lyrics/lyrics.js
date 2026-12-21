@@ -164,18 +164,18 @@
     return nativeRequest('https://lrclib.net/api/' + endpoint + '?' + new URLSearchParams(params).toString());
   }
   function recordFor(c) {
-    return { text: c.syncedLyrics || c.plainLyrics || '', instrumental: !!c.instrumental, source: sourceName(c.source), offset: 0 };
+    return { text: c.syncedLyrics || c.plainLyrics || '', instrumental: !!c.instrumental, source: sourceName(c.source), matchedDuration: Number(c.duration) || 0, offset: 0 };
   }
   function scheduleWordTiming() {
     const saved = record, snapshot = track && { ...track }, targetKey = key, mine = version;
-    if (!saved || !snapshot || saved.manual || saved.source === '本地导入' || saved.instrumental || core.parse(saved.text).rows.some(row => row.words) || Date.now() - Number(saved.timingCheckedAt || 0) < 86400000) return;
+    if (!saved || !snapshot || !(Number(snapshot.duration) > 0) || saved.manual || saved.source === '本地导入' || saved.instrumental || core.parse(saved.text).rows.some(row => row.words) || Date.now() - Number(saved.timingCheckedAt || 0) < 86400000) return;
     const valid = () => mine === version && key === targetKey && record === saved;
     setTimeout(async () => {
       if (!valid()) return;
       try {
         const found = await stockProviders.searchOne('netease', snapshot);
         if (!valid()) return;
-        for (const candidate of core.autoMatches(found, snapshot).slice(0, 2)) {
+        for (const candidate of core.wordTimingMatches(found, snapshot).slice(0, 2)) {
           const value = await stockProviders.resolve(candidate);
           if (!valid()) return;
           const timed = core.parse(value.syncedLyrics), original = core.normal(core.parse(saved.text).rows.map(row => row.text).join(''));
@@ -245,7 +245,9 @@
       status('正在匹配歌词…');
       const exact = await request('get', params);
       if (!valid()) return;
-      if (exact.status === 200 && exact.data && (exact.data.syncedLyrics || exact.data.plainLyrics || exact.data.instrumental)) { accept(exact.data); return; }
+      if (exact.status === 200 && exact.data && core.autoMatches([exact.data], snapshot).length && (exact.data.syncedLyrics || exact.data.plainLyrics || exact.data.instrumental)) {
+        if (!core.parse(exact.data.syncedLyrics).rows.some(row => row.words) || core.wordTimingMatches([exact.data], snapshot).length) { accept(exact.data); return; }
+      }
     } catch (e) { /* Continue with independent providers, including offline failures. */ }
     if (!valid()) return;
     for (const source of sources()) {
@@ -254,11 +256,13 @@
         const found = await providers.searchOne(source, snapshot);
         if (!valid()) return;
         items.push(...found);
-        // Exact title/artist and a duration within three seconds are required.
+        // Try the closest recording first; word data has a tighter version gate.
+        const wordMatches = core.wordTimingMatches(found, snapshot);
         for (const candidate of core.autoMatches(found, snapshot).slice(0, 2)) {
           try {
             const resolved = await providers.resolve(candidate);
             if (!valid()) return;
+            if (core.parse(resolved.syncedLyrics).rows.some(row => row.words) && !wordMatches.includes(candidate)) continue;
             accept(resolved); return;
           } catch (e) { errors.push(sourceName(source) + '：' + e.message); }
           if (!valid()) return;

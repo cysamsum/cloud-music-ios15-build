@@ -3,6 +3,27 @@ import JavaScriptCore
 @testable import CloudMusicAI
 
 final class CoreTests: XCTestCase {
+    func testBundledWordTimingChoosesClosestRecordingDuration() throws {
+        let context=try XCTUnwrap(JSContext())
+        for name in ["music-text","lyrics-core"] {
+            let url=try XCTUnwrap(Bundle.main.url(forResource:name,withExtension:"js",subdirectory:"Lyrics"))
+            context.evaluateScript(try String(contentsOf:url,encoding:.utf8))
+        }
+        let script="""
+        (()=>{
+          const c=LyricsCore,t={title:'不願為你',artist:'陳慧琳',duration:226};
+          const nearest={trackName:'不愿为你',artistName:'陈慧琳',duration:225.906};
+          const farther={...nearest,duration:227.2},other={...nearest,duration:229.064};
+          return c.autoMatches([farther,other,nearest],t)[0]===nearest &&
+            c.wordTimingMatches([farther,other,nearest],t).length===1 &&
+            c.wordTimingMatches([nearest],t)[0]===nearest &&
+            c.wordTimingMatches([other],t).length===0 &&
+            c.wordTimingMatches([{...nearest,duration:228}],t).length===0 &&
+            c.wordTimingMatches([{...nearest,duration:0}],t).length===0;
+        })()
+        """
+        XCTAssertEqual(context.evaluateScript(script)?.toBool(),true,context.exception?.toString() ?? "Duration matching failed")
+    }
     func testBundledSourceUpgradePreservesEditedPlugins() throws {
         let url=try XCTUnwrap(Bundle(for:Self.self).url(forResource:"plugin-netease-v1",withExtension:"js"))
         let original=try String(contentsOf:url,encoding:.utf8)

@@ -118,7 +118,18 @@
     return matches.sort((a, b) => Math.abs(Number(a.duration) - duration) - Math.abs(Number(b.duration) - duration));
   }
   function trackKey(t) { return JSON.stringify([t.title || '', t.artist || '', t.album || '', Math.round(Number(t.duration) || 0)]); }
-  const api = { parse, active, karaokeParts, karaokeProgress, normal, searchTrack, sameTrack, autoMatches, trackKey };
+  function wordTimingMatches(items, track) {
+    const matches = autoMatches(items, track), duration = Number(track.duration);
+    if (!matches.length) return [];
+    const closest = Math.abs(Number(matches[0].duration) - duration);
+    // Rounded server metadata is allowed, but never substitute a farther
+    // recording just because the closest version has no word timestamps.
+    return matches.filter(c => {
+      const delta = Math.abs(Number(c.duration) - duration);
+      return delta <= 1.5 && delta <= closest + .25;
+    });
+  }
+  const api = { parse, active, karaokeParts, karaokeProgress, normal, searchTrack, sameTrack, autoMatches, wordTimingMatches, trackKey };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.LyricsCore = api;
 })(typeof window !== 'undefined' ? window : globalThis);
