@@ -157,17 +157,31 @@ final class PlaybackReliabilityTests: XCTestCase {
         defer { player.stop(); player.debugPreparation = nil }
         player.debugPreparation = { _ in (PreparedSong(url:url,duration:0,temporary:false),Server()) }
         try await player.play([Track(["id":"radio-interruption"],kind:"radio")])
+        // A prepared AVPlayerItem can still be waiting for simulator audio output.
+        // Exercise interruptions after real playback starts, then await recovery.
+        for _ in 0..<160 {
+            if player.playing && player.diagnosticSnapshot()["time_control"] as? Int == 2 { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        XCTAssertEqual(player.diagnosticSnapshot()["time_control"] as? Int,2,"\(player.diagnosticSnapshot())")
         func interruption(_ type:AVAudioSession.InterruptionType) {
             NotificationCenter.default.post(name:AVAudioSession.interruptionNotification,object:nil,userInfo:[AVAudioSessionInterruptionTypeKey:type.rawValue,AVAudioSessionInterruptionOptionKey:AVAudioSession.InterruptionOptions.shouldResume.rawValue])
         }
         interruption(.began); try await Task.sleep(for:.milliseconds(100))
         XCTAssertFalse(player.playing)
         XCTAssertEqual(player.diagnosticSnapshot()["wanted_playback"] as? Bool,true)
-        interruption(.ended); try await Task.sleep(for:.milliseconds(1200))
-        XCTAssertTrue(player.playing)
+        interruption(.ended)
+        for _ in 0..<160 {
+            if player.playing { break }
+            try await Task.sleep(for:.milliseconds(50))
+        }
+        XCTAssertTrue(player.playing,"\(player.diagnosticSnapshot())")
         interruption(.began); try await Task.sleep(for:.milliseconds(100))
-        player.pause(); interruption(.ended); try await Task.sleep(for:.milliseconds(100))
-        XCTAssertFalse(player.playing)
+        player.pause(); interruption(.ended)
+        for _ in 0..<10 {
+            try await Task.sleep(for:.milliseconds(50))
+            XCTAssertFalse(player.playing)
+        }
         XCTAssertEqual(player.diagnosticSnapshot()["wanted_playback"] as? Bool,false)
     }
     @MainActor func testCancellingCurrentPreparationClearsBufferingWithoutShowingAnError() async throws {

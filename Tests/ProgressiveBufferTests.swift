@@ -369,7 +369,9 @@ final class ProgressiveBufferTests: XCTestCase {
         XCTAssertEqual(player.index, 0); XCTAssertTrue(player.debugCurrentOutput === item)
         XCTAssertTrue(player.error.isEmpty, player.error)
         for _ in 0..<100 {
-            if player.diagnosticSnapshot()["progressive_complete"] as? Bool == true { break }
+            // The downloader publishes completion before its MainActor callback
+            // finishes restoring artwork scheduling. Both states are required.
+            if player.diagnosticSnapshot()["progressive_complete"] as? Bool == true && !ArtworkNetworkState.shared.paused { break }
             try await Task.sleep(for: .milliseconds(100))
         }
         XCTAssertEqual(player.diagnosticSnapshot()["progressive_complete"] as? Bool, true)
