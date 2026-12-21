@@ -20,7 +20,6 @@ struct LyricsPlugin: Codable {
 final class LyricsActivity: @unchecked Sendable {
     private let lock = NSLock()
     private var active = true
-    private var clockTimer: Timer?
     private var generation = 0
     func set(_ value: Bool) { lock.lock(); defer { lock.unlock() }; if value != active { generation += 1 }; active = value }
     func ticket() -> Int { lock.lock(); defer { lock.unlock() }; return generation }
@@ -116,6 +115,7 @@ final class LyricsBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate
     var closed: () -> Void = {}
     private let activity = LyricsActivity()
     private var active = true
+    private var clockTimer: Timer?
     func setActive(_ value: Bool) {
         if active != value, ready { web?.evaluateJavaScript("window.AVSubLyrics.setActive(\(value ? "true" : "false"))", completionHandler: nil) }
         active = value; activity.set(value)

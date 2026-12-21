@@ -50,14 +50,14 @@ final class PlaybackReliabilityTests: XCTestCase {
         player.debugPreparation={ _ in (PreparedSong(url:url,duration:64,temporary:false),Server()) }
         try await player.play([Track(["id":"lyrics-clock","duration":64])])
         for _ in 0..<160 {
-            if player.debugOutputPosition > .1 { break }
+            if player.debugOutputPosition > 0.1 { break }
             try await Task.sleep(for:.milliseconds(50))
         }
-        XCTAssertGreaterThan(player.debugOutputPosition,.1)
+        XCTAssertGreaterThan(player.debugOutputPosition,0.1)
         player.pause();try await Task.sleep(for:.milliseconds(50))
         let actual=player.debugOutputPosition
         player.elapsed=actual+4
-        XCTAssertEqual(player.lyricsPosition,actual,accuracy:.05)
+        XCTAssertEqual(player.lyricsPosition,actual,accuracy:0.05)
         XCTAssertGreaterThan(abs(player.lyricsPosition-player.elapsed),3)
     }
     @MainActor func testUnfinishedNextSongDownloadIsPromotedWithoutRestart() async throws {
